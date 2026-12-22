@@ -73,6 +73,9 @@ CONF_CUMULATIVE_DWH_USAGE_HOURS = "total_dhw_usage_hours"
 CONF_CUMULATIVE_SH_USAGE_HOURS  = "total_sh_usage_hours"
 CONF_DAYS_SINCE_INSTALL         = "days_since_install"
 CONF_SRC                        = "src"
+CONF_COMMAND_MODE               = "command_mode"
+CONF_COMMAND_MODE_STATUS        = "command_mode_status"
+COMMAND_MODES = {"auto": 0, "legacy": 1, "navilink": 2}
 CONF_OTHER_NAVILINK_INSTALLED   = "other_navilink_installed"
 CONF_ERROR_CODE                 = "error_code"
 CONF_ERROR_LEVEL                = "error_level"
@@ -219,6 +222,11 @@ CONFIG_SCHEMA = cv.All(
             # unset to pick it from the unit's own packets; see
             # doc/combi_boilers.md before forcing a value.
             cv.Optional(CONF_COMMAND_SYS_TYPE): cv.hex_int_range(min=1, max=255),
+            cv.Optional(CONF_COMMAND_MODE, default="auto"): cv.one_of(*COMMAND_MODES, lower=True),
+            cv.Optional(CONF_COMMAND_MODE_STATUS): text_sensor.text_sensor_schema(
+                entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+                icon="mdi:swap-horizontal",
+            ),
         }
     )
     .extend(cv.polling_component_schema("5s"))
@@ -242,6 +250,7 @@ async def to_code(config):
     cg.add(var.set_src(src))
     if CONF_COMMAND_SYS_TYPE in config:
         cg.add(var.set_command_sys_type(config[CONF_COMMAND_SYS_TYPE]))
+    cg.add(var.set_command_mode(COMMAND_MODES[config[CONF_COMMAND_MODE]]))
     await cg.register_component(var, config)
 
     dhw_set_temp_config_key = None
@@ -293,6 +302,10 @@ async def to_code(config):
         sens = await binary_sensor.new_binary_sensor(config[CONF_CONN_STATUS])
         cg.add(var.set_conn_status_sensor(sens))
         
+    if CONF_COMMAND_MODE_STATUS in config:
+        sens = await text_sensor.new_text_sensor(config[CONF_COMMAND_MODE_STATUS])
+        cg.add(var.set_command_mode_sensor(sens))
+
     if CONF_RECIRC_MODE in config:
         sens = await text_sensor.new_text_sensor(config[CONF_RECIRC_MODE])
         cg.add(var.set_recirc_mode_sensor(sens))

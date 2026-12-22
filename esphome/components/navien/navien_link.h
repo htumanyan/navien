@@ -164,6 +164,9 @@ public:
   void send_hot_button_cmd();
   void send_scheduled_recirculation_on_cmd();
   void send_scheduled_recirculation_off_cmd();
+  // Select tokenized NaviLink command encoding; bus scheduling is shared.
+  void set_navilink_timing(bool enable);
+  bool get_navilink_timing() const { return navilink_timing_; }
   void send_dhw_set_temp_cmd(float temp);
   // Space-heating (supply water) setpoint on combi / boiler units, deg C.
   void send_sh_set_temp_cmd(float temp);
@@ -303,6 +306,13 @@ protected:
   void note_junk_(uint8_t byte);
   void flush_junk_();
   bool should_log_(uint32_t &last_ms, bool &logged_once);
+
+  void send_recirc_cmd(uint8_t recirc_byte);
+  void send_tokened_cmd(uint8_t power_byte, uint8_t temp_byte, uint8_t recirc_byte, uint8_t repeats);
+  static constexpr uint8_t CMD_REPEATS = 3;       // recirculation (NaviLink sends 2)
+  static constexpr uint8_t POWER_REPEATS = 5;     // NaviLink sends 5
+  static constexpr uint8_t SETPOINT_REPEATS = 5;  // NaviLink sends 9-10
+  bool navilink_timing_{false};
 };
 
   
