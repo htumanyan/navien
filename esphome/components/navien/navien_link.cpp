@@ -136,7 +136,6 @@ void NavienLink::parse_control_packet(){
     ESP_LOGW(TAG, "Detected NAVILINK_PRESENT packet from another NaviLink device, will stop sending NAVILINK_PRESENT packets until rebooted");
     this->other_navilink_installed = true;
   }
-  //  Navien::print_buffer(this->recv_buffer.raw_data, this->recv_buffer.hdr.len + HDR_SIZE);
 }
 
 void NavienLink::parse_status_packet(){
@@ -194,7 +193,7 @@ void NavienLink::parse_status_packet(){
     break;
   }
 }
-  
+
 void NavienLink::parse_packet(){
   uint8_t crc_c = 0x00;
   uint8_t crc_r = 0x00;
@@ -480,9 +479,9 @@ void NavienLink::send_turn_off_cmd(){
 
 void NavienLink::send_hot_button_cmd(){
   this->send_cmd(HOT_BUTTON_PRESS_CMD, sizeof(HOT_BUTTON_PRESS_CMD));
-  this->send_cmd(HOT_BUTTON_RELSE_CMD, sizeof(HOT_BUTTON_RELSE_CMD), 1);
+  this->send_cmd(ACKNOWLEDGEMENT, sizeof(ACKNOWLEDGEMENT), 1);
 }
-  
+
 
 /**
  * Setpoints travel as deg C * 2 in one byte, where 0 means "no change".
@@ -555,16 +554,16 @@ void NavienLink::set_navilink_timing(bool enable){
 void NavienLink::send_tokened_cmd(uint8_t power_byte, uint8_t temp_byte, uint8_t recirc_byte, uint8_t repeats){
   uint8_t token = (uint8_t)((millis() / 39000UL) & 0xFF);
   if (token == 0) token = 0x5A;
-  const uint8_t n = sizeof(HOT_BUTTON_RELSE_CMD);
-  uint8_t cmd[sizeof(HOT_BUTTON_RELSE_CMD)];
-  uint8_t follow_up[sizeof(HOT_BUTTON_RELSE_CMD)];
-  memcpy(cmd, HOT_BUTTON_RELSE_CMD, n);
+  const uint8_t n = sizeof(ACKNOWLEDGEMENT);
+  uint8_t cmd[sizeof(ACKNOWLEDGEMENT)];
+  uint8_t follow_up[sizeof(ACKNOWLEDGEMENT)];
+  memcpy(cmd, ACKNOWLEDGEMENT, n);
   cmd[8] = power_byte;
   cmd[9] = temp_byte;
   cmd[11] = recirc_byte;
   cmd[12] = token;
   cmd[n - 1] = NavienLink::checksum(cmd, n - 1, CHECKSUM_SEED_62);
-  memcpy(follow_up, HOT_BUTTON_RELSE_CMD, n);
+  memcpy(follow_up, ACKNOWLEDGEMENT, n);
   follow_up[12] = token;
   follow_up[n - 1] = NavienLink::checksum(follow_up, n - 1, CHECKSUM_SEED_62);
   NavienLink::print_buffer(cmd, n);

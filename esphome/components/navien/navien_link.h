@@ -28,25 +28,24 @@ typedef enum{
 } READ_STATE;
 
 typedef union{
-    struct{
-      HEADER  hdr;
-      union{
-	GAS_DATA   gas;
-	WATER_DATA water;
-      };
+  struct{
+    HEADER  hdr;
+    union{
+      GAS_DATA   gas;
+      WATER_DATA water;
     };
-    uint8_t    raw_data[128];
+  };
+  uint8_t    raw_data[128];
 } RECV_BUFFER;
-  
-typedef struct _NAVIEN_CMD{
-  uint8_t   buffer[64];
-  uint8_t   len;
-  _NAVIEN_CMD(const uint8_t * b, uint8_t l) {
-    len = std::min(l, static_cast<uint8_t>(sizeof(buffer)));
-    memcpy(buffer, b, len);
+
+typedef struct _NAVIEN_CMD {
+  uint8_t buffer[64];
+  uint8_t len;
+  _NAVIEN_CMD(const uint8_t *buffer, uint8_t length) {
+    len = std::min(length, static_cast<uint8_t>(sizeof(this->buffer)));
+    memcpy(this->buffer, buffer, len);
   }
 } NAVIEN_CMD;
-
 
  /**
   * UART connectivity interface that abstracts away the details of UART implementation
@@ -215,13 +214,13 @@ protected:
 
 protected:
   /**
-   * Send command to Navien unit.
+   * Put a command into the queue to be sent to the Navien unit.
    *
-   * @param buffer - command to be sent.
-   * @param len - the length of buffer
-   * @param tries - number of times to send the command
+    * @param buffer - command to be sent
+    * @param len - length of command
+    * @param tries - number of times to send
    */
-  void send_cmd(const uint8_t * buffer, uint8_t len, uint8_t tries = 2);
+  void send_cmd(const uint8_t *buffer, uint8_t len, uint8_t tries = 2);
   void on_error();
   
 protected:
