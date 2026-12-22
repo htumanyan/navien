@@ -143,8 +143,11 @@ void NavienLink::receive() {
 
   int available = uart->available();
   if (!available) {
+    // The bus is idle right now - the only safe moment to talk.
+    this->transmit_if_quiet();
     return;
   }
+  this->last_rx_ms_ = millis();
 
   ESP_LOGV(TAG, "%d bytes available", available);
   while (available) {
@@ -200,25 +203,12 @@ void NavienLink::receive() {
         }
         ESP_LOGV(TAG, "Got Packet => %d bytes", len + HDR_SIZE);
 
-        if (!this->cmd_buffer.empty()) {
-          // There are queued commands. Only send when we are sure the bus is clear to avoid collisions.
-          if (!this->other_navilink_installed || std::memcmp(this->recv_buffer.raw_data, NAVILINK_PRESENT, 5) == 0) {
-            NAVIEN_CMD cmd = cmd_buffer.back();
-            cmd_buffer.pop_back();
-            this->write_packet_(cmd.buffer, cmd.len);
-            // NavienLink::print_buffer(cmd.buffer, cmd.len);
-          }
-        } else {
-          if (!this->other_navilink_installed) {
-            // If there's no pending command, send a NAVILINK_PRESENT packet so the unit knows we're here.
-            // When the unit is in an automatic recirculation mode, this tell is that we're controlling 
-            // when it does and does not recirculate (and it triggers the "Recirculation settings must be 
-            // configured through the NaviLink app" message on the unit's front panel when you try to
-            // change the recirculation setting)
-            this->write_packet_(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
-            // NavienLink::print_buffer(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
-          }
-        }
+        // Don't write here: the unit's next packet may already be arriving.
+        // Arm a reply; transmit_if_quiet() sends it once the bus goes quiet.
+        this->last_rx_ms_ = millis();
+        this->tx_armed_ = true;
+        this->tx_after_other_present_ =
+            std::memcmp(this->recv_buffer.raw_data, NAVILINK_PRESENT, 5) == 0;
 
         // Navien::print_buffer(this->recv_buffer.raw_data, len + HDR_SIZE);
         this->parse_packet();
@@ -247,6 +237,36 @@ void NavienLink::write_packet_(const uint8_t *data, uint8_t len){
   buf[offsetof(HEADER, sys_type)] = SYS_TYPE_NHB;
   buf[len - 1] = NavienLink::checksum(buf, len - 1, CHECKSUM_SEED_62);
   uart->write_array(buf, len);
+}
+
+/**
+ * The reply that used to be written straight after each packet, moved to the
+ * first quiet moment after it. Same decisions as before - a queued command if
+ * there is one (and either no other NaviLink, or the packet was that
+ * NaviLink's PRESENT, i.e. its slot), else our own NAVILINK_PRESENT - only
+ * the timing changes.
+ */
+void NavienLink::transmit_if_quiet(){
+  if (!this->tx_armed_ || this->recv_state != INITIAL)
+    return;
+  if (millis() - this->last_rx_ms_ < TX_QUIET_MS)
+    return;
+  this->tx_armed_ = false;
+
+  if (!this->cmd_buffer.empty()) {
+    if (!this->other_navilink_installed || this->tx_after_other_present_) {
+      NAVIEN_CMD cmd = cmd_buffer.back();
+      cmd_buffer.pop_back();
+      this->write_packet_(cmd.buffer, cmd.len);
+    }
+  } else if (!this->other_navilink_installed) {
+    // No pending command: send NAVILINK_PRESENT so the unit knows we're here.
+    // When the unit is in an automatic recirculation mode, this tells it we're
+    // controlling when it does and does not recirculate (and it triggers the
+    // "Recirculation settings must be configured through the NaviLink app"
+    // message on the unit's front panel).
+    this->write_packet_(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
+  }
 }
 
 void NavienLink::send_cmd(const uint8_t * buffer, uint8_t len, uint8_t tries){
