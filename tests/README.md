@@ -1,19 +1,27 @@
 # Native parser regression tests
 
-Run from the repository root on macOS or Linux with a C++17 compiler supporting
-AddressSanitizer and UndefinedBehaviorSanitizer (Clang or GCC):
+Run from the repository root on macOS or Linux with Perl and a C++17 compiler
+supporting AddressSanitizer and UndefinedBehaviorSanitizer (Clang or GCC):
 
 ```sh
 ./tests/run.sh
 ```
 
-Set `CXX` to select a compiler executable. The shell runner creates temporary ESPHome header
+Set `CXX` to select a compiler executable. The runner normally enables both
+sanitizers. On Darwin 27.0 with the default system compiler, it uses only
+UndefinedBehaviorSanitizer because the installed AddressSanitizer runtime can
+hang before the tests start. To try both with another compiler, use
+`CXX=/path/to/clang++ SANITIZERS=address,undefined ./tests/run.sh`.
+The runner reports a warning when it uses only UndefinedBehaviorSanitizer.
+
+The shell runner creates temporary ESPHome header
 stubs, replaces only the broad `navien.h` include with `navien_link.h`, and
 compiles the production parser unchanged otherwise. No ESPHome installation
 or heater is required. All UART writes go to a fixed-size mock buffer.
 The test harness adds no dynamic allocation; the production command queue
 retains its existing `std::list` allocation behavior.
-The test executable has a 15-second timeout to catch stalled receive loops.
+An external 15-second timeout also catches hangs before the test executable
+reaches `main`, including sanitizer startup failures.
 
 Coverage:
 

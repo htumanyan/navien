@@ -32,6 +32,16 @@ case "$test_case" in
   *) usage >&2; exit 2 ;;
 esac
 
+if [ "${SANITIZERS+x}" != x ]; then
+  SANITIZERS=address,undefined
+  case "$(uname -s):$(uname -r):${CXX:-c++}" in
+    Darwin:27.0.*:c++)
+      SANITIZERS=undefined
+      echo 'Warning: using UBSan only; the system AddressSanitizer may hang on Darwin 27.0.' >&2
+      ;;
+  esac
+fi
+
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/navien-test.XXXXXX")
 trap 'rm -rf -- "$build_dir"' EXIT
 trap 'exit 130' INT
@@ -48,7 +58,10 @@ cat > "$build_dir/esphome/core/helpers.h" <<'EOF'
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
+#include <cstdint>
 #include <sys/types.h>
+extern uint32_t navien_test_millis;
+inline uint32_t millis() { return navien_test_millis; }
 EOF
 cat > "$build_dir/esphome/core/log.h" <<'EOF'
 #pragma once
@@ -68,7 +81,16 @@ sed 's/^#include "navien.h"$/#include "navien_link.h"/' \
   "$source_dir/navien_link.cpp" > "$build_dir/navien_link.cpp"
 
 "${CXX:-c++}" -std=c++17 -g \
-  -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+  "-fsanitize=$SANITIZERS" -fno-sanitize-recover=all -fno-omit-frame-pointer \
   -I"$build_dir" -I"$source_dir" \
   "$build_dir/navien_link.cpp" "$test_dir/regression.cpp" -o "$build_dir/regression"
-"$build_dir/regression" "$test_case"
+perl -e '
+  $SIG{ALRM} = sub { kill "KILL", $pid; waitpid $pid, 0; die "Test timed out after 15 seconds\n" };
+  $pid = fork();
+  defined $pid or die "Cannot fork test: $!\n";
+  if (!$pid) { exec @ARGV or die "Cannot run test: $!\n"; }
+  alarm 15;
+  waitpid $pid, 0;
+  alarm 0;
+  exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
+' "$build_dir/regression" "$test_case"

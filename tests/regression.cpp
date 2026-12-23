@@ -8,6 +8,8 @@
 
 using namespace esphome::navien;
 
+uint32_t navien_test_millis = 0;
+
 struct Uart : NavienUartI {
   uint8_t input[1024]{};
   size_t size = 0;
@@ -88,6 +90,13 @@ struct Link : NavienLink {
   using NavienLink::NavienLink;
   size_t queued() const { return cmd_buffer.size(); }
   READ_STATE state() const { return recv_state; }
+  void receive() {
+    NavienLink::receive();
+    if (recv_state == INITIAL && uart->available() == 0) {
+      navien_test_millis += 20;
+      NavienLink::receive();
+    }
+  }
 };
 
 static void assert_turn_on(const Uart &uart) {
@@ -162,7 +171,7 @@ static void test_packets() {
   assert(memcmp(&visitor.water, WATER_FRAME + HDR_SIZE, sizeof(WATER_DATA)) == 0);
   assert(memcmp(&visitor.gas, GAS_FRAME + HDR_SIZE, sizeof(GAS_DATA)) == 0);
   assert(visitor.water.dhw_set_temp == 0x56 && visitor.gas.current_gas_lo == 0x74);
-  assert(uart.writes == 2 && uart.last_write_size == sizeof(NAVILINK_PRESENT));
+  assert(uart.writes == 1 && uart.last_write_size == sizeof(NAVILINK_PRESENT));
   assert(memcmp(uart.last_write, NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT)) == 0);
 
   uart.append(CASCADE_WATER_FRAME, sizeof(CASCADE_WATER_FRAME));
@@ -224,11 +233,27 @@ static void test_failures() {
       uart.append(WATER_FRAME, sizeof(WATER_FRAME));
       link.receive();
       assert(visitor.water_count == recovered && visitor.errors == 1);
-      assert(uart.writes == recovered && link.queued() == 2 - recovered);
+      assert(uart.writes == 1 && link.queued() == 1);
       assert(link.state() == INITIAL && uart.available() == 0);
       assert_turn_on(uart);
     }
   }
+}
+
+static void test_quiet_bus() {
+  Uart uart;
+  Link link(&uart);
+  link.send_turn_on_cmd();
+  uart.append(WATER_FRAME, sizeof(WATER_FRAME));
+  link.NavienLink::receive();
+  assert(uart.writes == 0 && link.queued() == 2);
+  navien_test_millis += 19;
+  link.NavienLink::receive();
+  assert(uart.writes == 0 && link.queued() == 2);
+  navien_test_millis += 1;
+  link.NavienLink::receive();
+  assert(uart.writes == 1 && link.queued() == 1);
+  assert_turn_on(uart);
 }
 
 int main(int argc, char **argv) {
@@ -237,7 +262,10 @@ int main(int argc, char **argv) {
   const char *test = argc > 1 ? argv[1] : "all";
   const bool all = strcmp(test, "all") == 0;
   if (all || strcmp(test, "lengths") == 0) test_lengths();
-  if (all || strcmp(test, "packets") == 0) test_packets();
+  if (all || strcmp(test, "packets") == 0) {
+    test_packets();
+    test_quiet_bus();
+  }
   if (all || strcmp(test, "failures") == 0) test_failures();
   printf("PASS: %s\n", test);
 }
