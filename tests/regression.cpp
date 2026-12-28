@@ -985,6 +985,117 @@ static void test_release_update_and_legacy_group() {
   assert(uart.last_write[8] == 0x0A);
 }
 
+static bool test_corpus(const char *path) {
+  FILE *file = fopen(path, "r");
+  assert(file);
+  Uart uart;
+  Link link(&uart);
+  Visitor visitor;
+  link.add_visitor(&visitor);
+  char line[384];
+  unsigned count = 0, rejected = 0;
+  while (fgets(line, sizeof(line), file)) {
+    ++count;
+    uint8_t frame[128];
+    const size_t length = strlen(line) / 3;
+    assert(length >= 7 && length <= sizeof(frame) && strlen(line) == length * 3);
+    for (size_t i = 0; i < length; ++i) {
+      assert(sscanf(line + 3 * i, "%2hhx", &frame[i]) == 1);
+    }
+    assert(frame[0] == 0xf7 && length == frame[5] + 7u);
+    const bool water = frame[4] == 0x90 && frame[3] == 0x50;
+    const bool gas = frame[4] == 0x90 && frame[3] == 0x0f;
+    assert(water || gas || frame[4] == 0x10);
+    visitor = Visitor{};
+    uart = Uart{};
+    // Vary the split across the stream, retaining parser state across packets.
+    const size_t split = count % length;
+    uart.append(frame, split);
+    link.receive();
+    assert(!visitor.water_count && !visitor.gas_count && !visitor.errors && !uart.writes);
+    uart.append(frame + split, length - split);
+    link.receive();
+    assert(link.state() == INITIAL && !uart.available());
+    assert(!uart.writes);
+    if (!water && !gas) {
+      assert(frame[2] == 0x50 && Link::checksum(frame, length - 1, 0x4b) == frame[length - 1]);
+      assert(!visitor.water_count && !visitor.gas_count && visitor.errors <= 1);
+      if (visitor.errors) assert(Link::checksum(frame, length - 1, 0x62) != frame[length - 1]);
+      rejected += visitor.errors;
+      continue;
+    }
+    if (visitor.water_count != water || visitor.gas_count != gas || visitor.errors) {
+      fprintf(stderr, "Unexpected callback at %s line %u\n", path, count);
+      assert(false);
+    }
+    if (water) {
+      assert(visitor.water_src == frame[2] && frame[5] >= sizeof(visitor.water));
+      assert(memcmp(&visitor.water, frame + HDR_SIZE, sizeof(visitor.water)) == 0);
+    }
+    if (gas) {
+      assert(visitor.gas_src == frame[2] && frame[5] >= sizeof(visitor.gas));
+      assert(memcmp(&visitor.gas, frame + HDR_SIZE, sizeof(visitor.gas)) == 0);
+    }
+    if (water || gas) {
+      frame[length - 1] ^= 1;
+      uart.append(frame, length);
+      link.receive();
+      assert(visitor.water_count == water && visitor.gas_count == gas && visitor.errors == 1);
+      assert(link.state() == INITIAL && !uart.available());
+    }
+  }
+  assert(!ferror(file) && count == 3282);
+  fclose(file);
+  printf("240A2: %u rejected master controls\n", rejected);
+  return rejected == 0;
+}
+
+static void test_commands() {
+  auto expect = [](uint8_t power, uint8_t dhw, uint8_t sh, uint8_t recirc, uint8_t check) {
+    Uart uart;
+    Link link(&uart);
+    StateObserver device;
+    link.add_visitor(&device);
+    device.on_water(WATER_DATA{}, PACKET_SRC_STATUS);
+    if (power) assert(device.queue_power(power == 10, false, 0));
+    else if (dhw || sh) assert(device.queue_temperature(dhw ? 46.25f : 70.5f, sh != 0, false, 0));
+    else if (recirc == 1) assert(device.queue_hot_button());
+    else assert(device.queue_recirculation(recirc == 8, false, 0));
+    const uint8_t expected[] = {0xf7, 5, 15, 80, 16, 12, 79, 0, power, dhw, sh, recirc, 0, 0, 0, 0, 0, 0, check};
+    for (unsigned attempt = 1; attempt <= 2; ++attempt) {
+      link.send_slot();
+      assert(uart.writes == attempt && uart.last_write_size == sizeof(expected));
+      assert(memcmp(uart.last_write, expected, sizeof(expected)) == 0);
+    }
+    if (recirc == 1) {
+      WATER_DATA water{};
+      water.recirculation_enabled = RECIRC_STATUS_FLAG_HOTBUTTON_ON;
+      device.on_water(water, PACKET_SRC_STATUS);
+      link.send_slot();
+      assert(uart.writes == 3 && uart.last_write_size == sizeof(ACKNOWLEDGEMENT));
+      assert(memcmp(uart.last_write, ACKNOWLEDGEMENT, sizeof(ACKNOWLEDGEMENT)) == 0);
+    }
+  };
+  expect(10, 0, 0, 0, 0xce);
+  expect(11, 0, 0, 0, 0x0a);
+  expect(0, 0, 0, 1, 0x6a);
+  expect(0, 0, 0, 8, 0xee);
+  expect(0, 0, 0, 16, 0xc0);
+  expect(0, 93, 0, 0, 0x22);
+  expect(0, 0, 141, 0, 0xbc);
+  assert(Link::flow2lpm(38) == 3.8f && fabs(Link::flow2gpm(38) - 1.004f) < 0.001f);
+  StateObserver device;
+  GAS_DATA gas{};
+  for (uint8_t raw : {0x85, 5, 0x9e}) {
+    gas.outdoor_temp = raw;
+    device.on_gas(gas, PACKET_SRC_STATUS);
+    const float value = device.get_state().gas.outdoor_temp;
+    assert(raw == 0x9e ? std::isnan(value) : value == (raw == 5 ? 5 : -5));
+  }
+}
+
+#include "history.h"
+
 int main(int argc, char **argv) {
   alarm(15);
   const char *test = argc > 1 ? argv[1] : "all";
@@ -1013,5 +1124,11 @@ int main(int argc, char **argv) {
     test_release_update_and_legacy_group();
   }
   if (all || strcmp(test, "failures") == 0) test_failures();
-  printf("PASS: %s\\n", test);
+  if (all || strcmp(test, "commands") == 0) test_commands();
+  const bool strict = strcmp(test, "strict") == 0;
+  bool ok = true;
+  if (all || strict || strcmp(test, "history") == 0) ok &= test_history();
+  if (all || strict || strcmp(test, "corpus") == 0) ok &= test_corpus(argv[2]);
+  if (!ok) return 1;
+  printf("PASS: %s\n", test);
 }

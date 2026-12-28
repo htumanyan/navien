@@ -42,38 +42,44 @@ uint8_t NavienBus::checksum(const uint8_t * buffer, uint8_t len, uint16_t seed){
 
 void NavienBus::process_packet() {
   const HEADER &header = this->recv_buffer.hdr;
-  uint16_t seed;
-  const char *packet_type;
+  if (header.direction != PACKET_DIR_STATUS && header.direction != PACKET_DIR_CONTROL) {
+    ESP_LOGE(TAG, "SRC:0x%02X DST:0x%02X Unknown packet direction: 0x%02X",
+             header.src, header.dst, header.direction);
+    if (this->visitor_ != nullptr)
+      this->visitor_->on_error();
+    return;
+  }
 
-  switch (header.direction) {
-    case PACKET_DIR_STATUS:
-      seed = header.src == PACKET_SRC_STATUS ? CHECKSUM_SEED_4B : CHECKSUM_SEED_62;
-      packet_type = "Status";
-      break;
-    case PACKET_DIR_CONTROL:
-      seed = CHECKSUM_SEED_62;
-      packet_type = "Control";
-      break;
-    default:
-      if (this->visitor_ != nullptr)
-        this->visitor_->on_error();
-      return;
+  // In captured RS-485 traffic, the checksum seed follows the source address
+  // (frame byte 2). The cascade master (PACKET_SRC_STATUS, 0x50) uses 0x4B
+  // for both status (0x90) and control (0x10) frames. Captured frames from
+  // the subordinate unit (0x51) and NaviLink (0x0F) use 0x62.
+  //
+  // Example: F7 02 50 51 10 03 40 00 03 8F is a master-to-subordinate
+  // control frame. Seed 0x4B gives the captured 0x8F, while 0x62 gives 0xFB.
+  // Some captured frames match both seeds, so always use the source address
+  // to select one seed and reject the frame if its checksum does not match.
+  uint16_t seed;
+  if (header.src == PACKET_SRC_STATUS) {
+    seed = CHECKSUM_SEED_4B;
+  } else {
+    seed = CHECKSUM_SEED_62;
   }
 
   const uint8_t calculated = checksum(this->recv_buffer.raw_data, HDR_SIZE + header.len, seed);
   const uint8_t received = this->recv_buffer.raw_data[HDR_SIZE + header.len];
-  if (calculated == received) {
-    if (this->visitor_ != nullptr) {
-      this->reply_pending_ = true;
-      this->visitor_->on_packet();
-    }
-  } else {
+  if (calculated != received) {
     ESP_LOGE(TAG, "SRC:0x%02X %s Packet checksum error: 0x%02X (calc) != 0x%02X (recv), seed=0x%02X",
-             header.src, packet_type, calculated, received, seed);
+             header.src, header.direction == PACKET_DIR_STATUS ? "Status" : "Control", calculated, received, seed);
     if (this->visitor_ != nullptr)
       this->visitor_->on_error();
+    return;
   }
 
+  if (this->visitor_ != nullptr) {
+    this->reply_pending_ = true;
+    this->visitor_->on_packet();
+  }
 }
 
 bool NavienBus::seek_to_marker() {

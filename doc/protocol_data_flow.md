@@ -47,9 +47,9 @@ This document summarizes observed and inferred data-flow rules for Navien packet
 | Validation Rule | Semantics |
 |---|---|
 | `direction == 0x90` | Status CRC/parse path |
-| `direction == 0x10 and src == 0x0F` | Control CRC/parse path |
-| `direction == 0x90 and src == 0x50` | Status CRC uses seed `0x4B` |
-| `direction == 0x90 and src != 0x50` | Status CRC uses seed `0x62` |
+| `direction == 0x10 and src == 0x0F` | Controller packet handling after validation |
+| `direction in {0x90, 0x10} and src == 0x50` | Receive checksum uses seed `0x4B` |
+| `direction in {0x90, 0x10} and src != 0x50` | Receive checksum uses seed `0x62` |
 | `direction == 0x90 and dst in {0x50, 0x0F}` | Status segment routed to water/gas callbacks |
 | `src == 0x50 + src_` (in Navien instance) | Water/gas state applied for matching unit only |
 

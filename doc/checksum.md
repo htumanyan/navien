@@ -9,7 +9,14 @@ Notice that the checksum is generated across the whole packet, which includes th
 
 ## Seed Values
 
-Just like CRC, the Navien checksum protocol employs a seed value. There are two known seed values that are selected in the code based on the value at offset 2 in the header (likely the protocol version). If the version value is 0x50 the seed is 0x4b. Otherwise it is 0x62. Notice that I never observed the 0x4b value in real world traces, so for all practical purposes the value needs to be 0x4b
+For both incoming status and control packets, byte 2 is the source address.
+The bus selects `0x4B` for source `0x50` and `0x62` for other ordinary sources,
+including `0x51` and controller `0x0F`. Outgoing controller commands use `0x62`.
+
+In the captured 240A2 cascade frame `F7 02 50 51 10 03 40 00 03 8F`, the
+master (`50`) sends a control packet (`10`) to unit `51`. The three payload
+bytes are `40 00 03`. Seed `0x4B` produces the recorded checksum `8F`.
+Seed `0x62` produces `FB`, which the receiver must reject.
 
 ## Algorithm
 

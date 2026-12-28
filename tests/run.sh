@@ -6,7 +6,7 @@ source_dir="$test_dir/../esphome/components/navien"
 test_case=all
 
 usage() {
-  echo "Usage: $0 [--source COMPONENT_DIR] [--case all|lengths|packets|failures]"
+  echo "Usage: $0 [--source COMPONENT_DIR] [--case all|lengths|packets|history|strict|corpus|commands|failures]"
 }
 
 while [ "$#" -gt 0 ]; do
@@ -28,7 +28,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$test_case" in
-  all|lengths|packets|failures) ;;
+  all|lengths|packets|history|strict|corpus|commands|failures) ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -80,6 +80,13 @@ fi
 sed 's/^#include "navien.h"$/#include "navien_link.h"/' \
   "$source_dir/navien_link.cpp" > "$build_dir/navien_link.cpp"
 
+# Some Apple Command Line Tools installations omit the SDK libc++ search path.
+if [ "$(uname -s)" = Darwin ] && ! printf '#include <cassert>\n' | "${CXX:-c++}" -x c++ -E - >/dev/null 2>&1; then
+  export CPLUS_INCLUDE_PATH="$(xcrun --show-sdk-path)/usr/include/c++/v1${CPLUS_INCLUDE_PATH:+:$CPLUS_INCLUDE_PATH}"
+fi
+
+python3 "$test_dir/history.py" > "$build_dir/history_data.h"
+
 "${CXX:-c++}" -std=c++17 -g \
   "-fsanitize=$SANITIZERS" -fno-sanitize-recover=all -fno-omit-frame-pointer \
   -I"$build_dir" -I"$source_dir" \
@@ -95,4 +102,4 @@ perl -e '
   waitpid $pid, 0;
   alarm 0;
   exit(($? & 127) ? 128 + ($? & 127) : $? >> 8);
-' "$build_dir/regression" "$test_case"
+' "$build_dir/regression" "$test_case" "$test_dir/240a2.hex"
