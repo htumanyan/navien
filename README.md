@@ -117,6 +117,8 @@ Complete guide covering the M5Stack AtomS3 Lite + Atomic RS485 Base build, conne
 
 ### 8. Importing the Scheduled Recirculation Automation Blueprint
 
+For original NPE-240A units, see [NPE-A command timing](doc/npe-a.md) for optional status-synchronized replies and verification steps. Existing configurations use legacy timing by default.
+
 If you have a unit, such as the NPE2 series, that supports scheduled recirculation (meaning it has recirculation modes named something like "Always", "Intelligent", "Weekly", etc), and setting your unit to one of those modes results in the "Navien Recirculation Mode" sensor in Home Assistant reporting "External Scheduled" or "Internal Scheduled", then you can likely use the automation blueprint for scheduling your unit's recirculation times. To do that:
 
 First, you need to create a Schedule entity that will control when circulation is active:

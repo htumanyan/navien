@@ -49,7 +49,7 @@ void NavienLink::parse_control_packet(){
       && this->recv_buffer.hdr.len == NAVILINK_PRESENT[offsetof(HEADER, len)]
       && std::memcmp(this->recv_buffer.raw_data, NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT)) == 0){
     /* This is a NAVILINK_PRESENT_PKT that wasn't sent by us, so anothe NaviLink is also hooked up */
-    ESP_LOGW(TAG, "Detected NAVILINK_PRESENT packet from another NaviLink device, will stop sending NAVILINK_PRESENT packets until rebooted %d", sizeof(NAVILINK_PRESENT));
+    ESP_LOGW(TAG, "Detected NAVILINK_PRESENT packet from another NaviLink device, will stop sending NAVILINK_PRESENT packets until rebooted %zu", sizeof(NAVILINK_PRESENT));
     this->other_navilink_installed = true;
   }
   //  Navien::print_buffer(this->recv_buffer.raw_data, this->recv_buffer.hdr.len + HDR_SIZE);
@@ -58,6 +58,10 @@ void NavienLink::parse_control_packet(){
 void NavienLink::parse_status_packet(){
   switch(this->recv_buffer.hdr.dst){
   case PACKET_DST_WATER:
+    // NHB-H reads through byte 39. Reject truncated reports before any visitor.
+    if (recv_buffer.hdr.len < sizeof(WATER_DATA)) {
+      return;
+    }
     ESP_LOGD(TAG, "SRC:0x%02X B8: 0x%02X, B32: 0x%02X, r_enabled: 0x%02X",
              this->recv_buffer.hdr.src,
              this->recv_buffer.water.unknown_06,
@@ -67,6 +71,10 @@ void NavienLink::parse_status_packet(){
       if (visitors_[i]) visitors_[i]->on_water(recv_buffer.water, recv_buffer.hdr.src);
     break;
   case PACKET_DST_GAS:
+    // on_gas() also reads the high byte of cumulative space-heating hours.
+    if (recv_buffer.hdr.len <= offsetof(GAS_DATA, cumulative_sh_usage_hours_hi)) {
+      return;
+    }
     ESP_LOGD(TAG, "SRC:0x%02X => Gas", this->recv_buffer.hdr.src);
     for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i)
       if (visitors_[i]) visitors_[i]->on_gas(recv_buffer.gas, recv_buffer.hdr.src);
@@ -91,11 +99,17 @@ void NavienLink::parse_packet(){
     }
     crc_c = NavienLink::checksum(this->recv_buffer.raw_data, HDR_SIZE + this->recv_buffer.hdr.len, seed);
     if (crc_c != crc_r){
-      ESP_LOGE(TAG, "SRC:0x%02X Status Packet checksum error: 0x%02X (calc) != 0x%02X (recv), seed=0x%02X", this->recv_buffer.hdr.src, crc_c, crc_r, seed);
-      NavienLink::print_buffer(this->recv_buffer.raw_data, HDR_SIZE + this->recv_buffer.hdr.len + 1);
+      ESP_LOGE(TAG, "Invalid checksum from 0x%02X", (unsigned) recv_buffer.hdr.src);
       break;
     }
     parse_status_packet();
+    // Arm only after CRC validation and model detection. Use the body-read
+    // timestamp so a slow visitor cannot extend the reply deadline.
+    if (this->sync_to_status_ && recv_buffer.hdr.src == PACKET_SRC_STATUS) {
+      const auto &h = recv_buffer.hdr;
+      this->reply_pending_ = (h.dst == PACKET_DST_WATER && h.len == sizeof(WATER_DATA)) ||
+                             (h.dst == PACKET_DST_GAS && h.len == sizeof(GAS_DATA));
+    }
     break;
   }
   case PACKET_DIR_CONTROL:
@@ -110,9 +124,7 @@ void NavienLink::parse_packet(){
     }
     crc_c = NavienLink::checksum(this->recv_buffer.raw_data, HDR_SIZE + this->recv_buffer.hdr.len, CHECKSUM_SEED_62);
     if (crc_c != crc_r){
-      ESP_LOGE(TAG, "SRC:0x%02X Control Packet checksum error: 0x%02X (calc) != 0x%02X (recv), seed=0x%02X", this->recv_buffer.hdr.src, crc_c, crc_r, CHECKSUM_SEED_62);
-      this->on_error();
-      NavienLink::print_buffer(this->recv_buffer.raw_data, HDR_SIZE + this->recv_buffer.hdr.len + 1);
+      ESP_LOGE(TAG, "Invalid checksum from 0x%02X", (unsigned) recv_buffer.hdr.src);
       break;
     }
     parse_control_packet();
@@ -142,11 +154,15 @@ void NavienLink::receive() {
 
   int available = uart->available();
   if (!available) {
+    if (this->navilink_timing_) this->maybe_transmit();
     return;
   }
+  this->last_rx_ms_ = esphome::millis();
 
   ESP_LOGV(TAG, "%d bytes available", available);
   while (available) {
+    // Any new bytes invalidate an unused slot, even noise or a partial frame.
+    this->reply_pending_ = false;
     switch (this->recv_state) {
       case INITIAL:
         if (this->seek_to_marker()) {
@@ -174,19 +190,16 @@ void NavienLink::receive() {
       case HEADER_PARSED: {
         available = uart->available();
 
-        // +1 here is for the checksum - it is in the last byte
-        // Validate before narrowing or reading: a corrupt length can overwrite
-        // the command queue adjacent to recv_buffer (255 also wraps to zero).
-        const size_t body_length = static_cast<size_t>(this->recv_buffer.hdr.len) + 1;
-        if (body_length > sizeof(this->recv_buffer.raw_data) - HDR_SIZE) {
-          ESP_LOGW(TAG, "Rejecting oversized packet payload: %u bytes",
-                   static_cast<unsigned>(this->recv_buffer.hdr.len));
+        // +1 here is for the checksum - it is in the last byte.
+        // Reject lengths that exceed recv_buffer (also catches 255 wrapping uint8_t to 0).
+        const size_t body_len = static_cast<size_t>(this->recv_buffer.hdr.len) + 1;
+        if (body_len > sizeof(this->recv_buffer.raw_data) - HDR_SIZE) {
+          ESP_LOGW(TAG, "Rejecting oversized packet payload: %u bytes", (unsigned) this->recv_buffer.hdr.len);
           this->recv_state = INITIAL;
-          this->on_error();
           available = uart->available();
           break;
         }
-        const uint8_t len = static_cast<uint8_t>(body_length);
+        const uint8_t len = static_cast<uint8_t>(body_len);
         if (available < len) {
           ESP_LOGV(TAG, "Only %d data bytes available - less than len", available);
           return;
@@ -197,9 +210,12 @@ void NavienLink::receive() {
           this->on_error();
           return;
         }
+        this->last_rx_ms_ = esphome::millis();
         ESP_LOGV(TAG, "Got Packet => %d bytes", len + HDR_SIZE);
 
-        if (!this->cmd_buffer.empty()) {
+        if (this->awaiting_model_ || this->navilink_timing_) {
+          // Never use the legacy immediate reply while waiting for the primary gas report.
+        } else if (!this->cmd_buffer.empty()) {
           // There are queued commands. Only send when we are sure the bus is clear to avoid collisions.
           if (!this->other_navilink_installed || std::memcmp(this->recv_buffer.raw_data, NAVILINK_PRESENT, 5) == 0) {
             NAVIEN_CMD cmd = cmd_buffer.back();
@@ -239,10 +255,18 @@ void NavienLink::send_cmd(const uint8_t * buffer, uint8_t len, uint8_t tries){
 }
   
 void NavienLink::send_turn_on_cmd(){
+  if (this->navilink_timing_) {
+    this->send_tokened_cmd(0x0A, 0x00, 0x00, POWER_REPEATS);
+    return;
+  }
   this->send_cmd(TURN_ON_CMD, sizeof(TURN_ON_CMD));
 }
 
 void NavienLink::send_turn_off_cmd(){
+  if (this->navilink_timing_) {
+    this->send_tokened_cmd(0x0B, 0x00, 0x00, POWER_REPEATS);
+    return;
+  }
   this->send_cmd(TURN_OFF_CMD, sizeof(TURN_OFF_CMD));
 }
 
@@ -258,6 +282,10 @@ void NavienLink::send_dhw_set_temp_cmd(float temp){
   cmd[9] = temp * 2 + 0.5;
   cmd[18] = NavienLink::checksum(cmd, sizeof(DHW_SET_TEMP_CMD_TEMPLATE) - 1, CHECKSUM_SEED_62);
 
+  if (this->navilink_timing_) {
+    this->send_tokened_cmd(0x00, cmd[9], 0x00, SETPOINT_REPEATS);
+    return;
+  }
   NavienLink::print_buffer(cmd, sizeof(DHW_SET_TEMP_CMD_TEMPLATE));
   this->send_cmd(cmd, sizeof(DHW_SET_TEMP_CMD_TEMPLATE));
 }
@@ -285,11 +313,105 @@ void NavienLink::send_sh_set_temp_cmd(float temp){
   this->send_cmd(cmd, sizeof(DHW_SET_TEMP_CMD_TEMPLATE));
 }
 
+void NavienLink::set_navilink_timing(bool enable, bool sync_to_status){
+  const bool was_awaiting = this->awaiting_model_;
+  this->awaiting_model_ = false;
+  const bool sync = enable && sync_to_status;
+  if (!was_awaiting && enable == this->navilink_timing_ && sync == this->sync_to_status_) return;
+  this->navilink_timing_ = enable;
+  this->sync_to_status_ = sync;
+  this->reply_pending_ = false;
+  if (sync) {
+    ESP_LOGI(TAG, "Command mode: navilink (NPE status-synchronized timing)");
+  } else {
+    ESP_LOGI(TAG, "Command mode: %s", enable ? "navilink (bus-idle timing, tokenized commands)" : "legacy");
+  }
+}
+
+void NavienLink::send_queued_command() {
+  const auto &cmd = this->cmd_buffer.back();
+  uart->write_array(cmd.buffer, cmd.len);
+  this->cmd_buffer.pop_back();
+  ESP_LOGD(TAG, "Sent command, %d left in queue", (int) this->cmd_buffer.size());
+}
+
+void NavienLink::maybe_transmit(){
+  if (this->awaiting_model_ || this->recv_state != INITIAL || this->other_navilink_installed) return;
+  const uint32_t now = esphome::millis();
+  if (this->sync_to_status_) {
+    // NPE captures show one controller frame per status. A command takes the
+    // place of an announcement. Never catch up by writing late or in bursts.
+    const uint32_t idle_ms = now - this->last_rx_ms_;
+    if (!this->reply_pending_ || idle_ms < REPLY_DELAY_MS) return;
+    this->reply_pending_ = false;
+    if (idle_ms > REPLY_DEADLINE_MS || uart->available()) return;
+    if (this->cmd_buffer.empty()) {
+      uart->write_array(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
+    } else {
+      this->send_queued_command();
+    }
+    return;
+  }
+
+  // Other models configured for NaviLink retain the periodic idle-bus policy.
+  if (now - this->last_rx_ms_ < BUS_SILENCE_MS) return;
+  if (this->last_announce_ms_ == 0 || now - this->last_announce_ms_ >= ANNOUNCE_INTERVAL_MS) {
+    uart->write_array(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
+    this->last_announce_ms_ = now;
+    this->last_rx_ms_ = now;
+    return;
+  }
+  if (!this->cmd_buffer.empty() && (this->last_cmd_ms_ == 0 || now - this->last_cmd_ms_ >= CMD_SPACING_MS)) {
+    this->send_queued_command();
+    this->last_cmd_ms_ = now;
+    this->last_rx_ms_ = now;
+  }
+}
+
+/**
+ * Control commands as a real NaviLink sends them (captured from a NaviLink on an
+ * original NPE-240A): byte 8 = power (0x0A on / 0x0B off), byte 9 = DHW setpoint
+ * (degC x2), byte 11 = recirculation (0x08 on / 0x10 off), and a non-zero token in
+ * byte 12. The command is repeated, then followed by an all-zero control packet
+ * carrying the same token. An original NPE-240A ignores untokenized commands.
+ * (See also the HA community thread, post #117, and dacarson/NavienManager.)
+ */
+void NavienLink::send_tokened_cmd(uint8_t power_byte, uint8_t temp_byte, uint8_t recirc_byte, uint8_t repeats){
+  uint8_t token = (uint8_t)((esphome::millis() / 39000UL) & 0xFF);
+  if (token == 0) token = 0x5A;
+  const uint8_t n = sizeof(HOT_BUTTON_RELSE_CMD);
+  uint8_t cmd[sizeof(HOT_BUTTON_RELSE_CMD)];
+  uint8_t follow_up[sizeof(HOT_BUTTON_RELSE_CMD)];
+  memcpy(cmd, HOT_BUTTON_RELSE_CMD, n);
+  cmd[8] = power_byte;
+  cmd[9] = temp_byte;
+  cmd[11] = recirc_byte;
+  cmd[12] = token;
+  cmd[n - 1] = NavienLink::checksum(cmd, n - 1, CHECKSUM_SEED_62);
+  memcpy(follow_up, HOT_BUTTON_RELSE_CMD, n);
+  follow_up[12] = token;
+  follow_up[n - 1] = NavienLink::checksum(follow_up, n - 1, CHECKSUM_SEED_62);
+  this->send_cmd(cmd, n, repeats);
+  this->send_cmd(follow_up, n, 1);
+}
+
+void NavienLink::send_recirc_cmd(uint8_t recirc_byte){
+  this->send_tokened_cmd(0x00, 0x00, recirc_byte, CMD_REPEATS);
+}
+
 void NavienLink::send_scheduled_recirculation_on_cmd(){
+  if (this->navilink_timing_) {
+    this->send_recirc_cmd(0x08);
+    return;
+  }
   this->send_cmd(SCHEDULED_RECIRC_ON_CMD, sizeof(SCHEDULED_RECIRC_ON_CMD));
 }
 
 void NavienLink::send_scheduled_recirculation_off_cmd(){
+  if (this->navilink_timing_) {
+    this->send_recirc_cmd(0x10);
+    return;
+  }
   this->send_cmd(SCHEDULED_RECIRC_OFF_CMD, sizeof(SCHEDULED_RECIRC_OFF_CMD));
 }
 

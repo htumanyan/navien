@@ -1,4 +1,5 @@
 #include <cmath>
+#include <cstring>
 #include <string>
 
 #include "esphome.h"
@@ -50,6 +51,8 @@ void NavienBase::setup() {
   navien_link_ = NavienLink::get_instance(&global_uart_adapter);
   if (navien_link_ != nullptr) {
     navien_link_->add_visitor(this, src_);
+    if (src_ == 0 && command_mode_ != 1) navien_link_->await_primary_model();
+    publish_timing_();
   } else {
     ESP_LOGE(TAG, "Failed to acquire NavienLink singleton");
   }
@@ -58,26 +61,127 @@ void NavienBase::setup() {
   // NavienBase implementation
 // NavienLinkEsp removed. set_link now uses NavienLink.
 
+void NavienBase::publish_timing_() {
+  if (!timing_sensor_ || !navien_link_) return;
+  const char *mode = navien_link_->transmission_timing();
+  if (!published_timing_ || std::strcmp(mode, published_timing_) != 0) {
+    timing_sensor_->publish_state(mode);
+    published_timing_ = mode;
+  }
+}
+
+bool NavienBase::defer_(Intent kind, float value) {
+  if (!navien_link_ || !navien_link_->awaiting_model()) return false;
+  // Coalesce opposing requests. Five distinct kinds fit without allocation.
+  for (uint8_t i = 0; i < pending_count_; ++i) {
+    if (pending_[i].kind != kind) continue;
+    for (uint8_t j = i + 1; j < pending_count_; ++j) pending_[j - 1] = pending_[j];
+    --pending_count_;
+    break;
+  }
+  if (pending_count_ < sizeof(pending_) / sizeof(pending_[0]))
+    pending_[pending_count_++] = {kind, value, esphome::millis()};
+  return true;
+}
+
+void NavienBase::process_pending_() {
+  if (!pending_count_ || !navien_link_) return;
+  const uint32_t now = esphome::millis();
+  const uint8_t count = pending_count_;
+  pending_count_ = 0;
+  for (uint8_t i = 0; i < count; ++i) {
+    const auto cmd = pending_[i];
+    if (now - cmd.at >= STARTUP_LIMIT_MS) {
+      ESP_LOGW(TAG, "Discarding expired startup command");
+      continue;
+    }
+    if (navien_link_->awaiting_model()) {
+      pending_[pending_count_++] = cmd;
+      continue;
+    }
+    switch (cmd.kind) {
+      case Intent::Power:
+        if (cmd.value) send_turn_on_cmd();
+        else send_turn_off_cmd();
+        break;
+      case Intent::Recirc:
+        if (cmd.value) send_scheduled_recirculation_on_cmd();
+        else send_scheduled_recirculation_off_cmd();
+        break;
+      case Intent::Dhw: send_dhw_set_temp_cmd(cmd.value); break;
+      case Intent::SpaceHeat: send_sh_set_temp_cmd(cmd.value); break;
+      case Intent::HotButton: send_hot_button_cmd(); break;
+    }
+  }
+}
+
 void NavienBase::send_turn_on_cmd() {
+  if (defer_(Intent::Power, 1)) return;
   if (navien_link_) navien_link_->send_turn_on_cmd();
 }
 void NavienBase::send_turn_off_cmd() {
+  if (defer_(Intent::Power, 0)) return;
   if (navien_link_) navien_link_->send_turn_off_cmd();
 }
 void NavienBase::send_hot_button_cmd() {
+  if (defer_(Intent::HotButton, 0)) return;
   if (navien_link_) navien_link_->send_hot_button_cmd();
 }
 void NavienBase::send_dhw_set_temp_cmd(float temp) {
+  if (defer_(Intent::Dhw, temp)) return;
   if (navien_link_) navien_link_->send_dhw_set_temp_cmd(temp);
 }
 void NavienBase::send_sh_set_temp_cmd(float temp) {
+  if (defer_(Intent::SpaceHeat, temp)) return;
   if (navien_link_) navien_link_->send_sh_set_temp_cmd(temp);
 }
 void NavienBase::send_scheduled_recirculation_on_cmd() {
+  if (defer_(Intent::Recirc, 1)) return;
   if (navien_link_) navien_link_->send_scheduled_recirculation_on_cmd();
+  this->track_recirc_target_(1);
 }
 void NavienBase::send_scheduled_recirculation_off_cmd() {
+  if (defer_(Intent::Recirc, 0)) return;
   if (navien_link_) navien_link_->send_scheduled_recirculation_off_cmd();
+  this->track_recirc_target_(0);
+}
+
+// In navilink command mode, confirm against the unit's reported recirculation flag and
+// resend if it did not take (the unit occasionally drops a command).
+void NavienBase::track_recirc_target_(int8_t target) {
+  if (navien_link_ == nullptr || !navien_link_->get_navilink_timing()) {
+    this->recirc_target_ = -1;
+    return;
+  }
+  this->recirc_target_ = target;
+  this->recirc_cmd_ms_ = esphome::millis();
+  this->recirc_retries_ = 0;
+}
+
+void NavienBase::check_recirc_target_(bool allowed) {
+  if (this->recirc_target_ < 0 || navien_link_ == nullptr) return;
+  if (allowed == (this->recirc_target_ == 1)) {
+    if (this->recirc_retries_ > 0)
+      ESP_LOGI(TAG, "Recirculation %s confirmed after %d retr%s", allowed ? "on" : "off",
+               this->recirc_retries_, this->recirc_retries_ == 1 ? "y" : "ies");
+    this->recirc_target_ = -1;
+    return;
+  }
+  if (esphome::millis() - this->recirc_cmd_ms_ < RECIRC_CONFIRM_MS) return;
+  if (this->recirc_retries_ >= RECIRC_MAX_RETRIES) {
+    ESP_LOGW(TAG, "Unit did not confirm recirculation %s after %d retries",
+             this->recirc_target_ == 1 ? "on" : "off", this->recirc_retries_);
+    this->recirc_target_ = -1;
+    return;
+  }
+  this->recirc_retries_++;
+  this->recirc_cmd_ms_ = esphome::millis();
+  ESP_LOGI(TAG, "Recirculation %s not confirmed, resending (retry %d)",
+           this->recirc_target_ == 1 ? "on" : "off", this->recirc_retries_);
+  if (this->recirc_target_ == 1)
+    navien_link_->send_scheduled_recirculation_on_cmd();
+  else
+    navien_link_->send_scheduled_recirculation_off_cmd();
 }
 
   // Navien implementation
@@ -130,9 +234,7 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
     state.heating_mode = static_cast<DEVICE_HEATING_MODE>(water.heating_mode);
 
     state.operating_state = static_cast<OPERATING_STATE>(water.operating_state);
-    // Update the counter that will be used in assessment
-    // of whether we're connected to navien or not
-    this->received_cnt++;
+    fresh_water_ = true;
     this->state.water.boiler_active = water.boiler_active & 0x01;
     this->state.water.dhw_set_temp = NavienLink::t2c(water.dhw_set_temp);
     this->state.water.outlet_temp = NavienLink::t2c(water.outlet_temp);
@@ -153,6 +255,7 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
             (water.recirculation_enabled & RECIRC_STATUS_FLAG_HOTBUTTON_ON);
     }
     this->state.water.scheduled_recirc_allowed = water.recirculation_enabled & RECIRC_STATUS_FLAG_SCHEDULED_ON;
+    this->check_recirc_target_(this->state.water.scheduled_recirc_allowed);
 
     this->state.water.error_code = water.error_code_hi << 8 | water.error_code_lo;
     this->state.water.error_level = water.error_level;
@@ -192,9 +295,7 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
        gas.heat_capacity
     );
 
-    // Update the counter that will be used in assessment
-    // of whether we're connected to navien or not
-    this->received_cnt++;
+    fresh_gas_ = true;
 
     this->state.gas.dhw_set_temp = NavienLink::t2c(gas.dhw_set_temp);
     this->state.gas.outlet_temp = NavienLink::t2c(gas.outlet_temp);
@@ -203,7 +304,26 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
     this->state.gas.sh_outlet_temp = NavienLink::t2c(gas.sh_outlet_temp);
     this->state.gas.sh_return_temp = NavienLink::t2c(gas.sh_return_temp);
     this->state.gas.outdoor_temp = NavienLink::ot2c(gas.outdoor_temp);
-    this->state.device_type = static_cast<DEVICE_TYPE>(gas.device_type);
+    // Preserve unsupported model IDs for display without changing command routing.
+    if (gas.device_type != NO_DEVICE) reported_device_type_ = gas.device_type;
+    if (gas.device_type > NO_DEVICE && gas.device_type <= NHB_H) {
+      this->state.device_type = static_cast<DEVICE_TYPE>(gas.device_type);
+      if (navien_link_ && src_ == 0) {
+        const bool navilink = command_mode_ == 2 || (command_mode_ == 0 && state.device_type == NPE);
+        navien_link_->set_navilink_timing(navilink, state.device_type == NPE);
+      }
+    }
+    if (navien_link_ && !navien_link_->awaiting_model()) {
+      publish_timing_();
+      process_pending_();
+      if (command_mode_sensor) {
+        const bool active = navien_link_->get_navilink_timing();
+        const char *mode = command_mode_ == 0 ? (active ? "navilink (auto)" : "legacy (auto)")
+                                              : (active ? "navilink" : "legacy");
+        if (!command_mode_sensor->has_state() || command_mode_sensor->get_state() != mode)
+          command_mode_sensor->publish_state(mode);
+      }
+    }
     this->state.gas.heat_capacity = gas.heat_capacity * 0.5f;
     this->state.gas.total_dhw_usage = gas.cumulative_domestic_usage_cnt_hi << 8 | gas.cumulative_domestic_usage_cnt_lo;
     this->state.gas.total_operating_time = gas.total_operating_time_hi << 8 | gas.total_operating_time_lo;
@@ -238,72 +358,10 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
       this->update_gas_sensors();
   }
 
-  void Navien::on_error(){
-    ESP_LOGW(TAG, "Communications interrupted, resetting states!");
-
-    sensor::Sensor *sensors[] = {
-      this->dhw_set_temp_sensor,
-      this->outlet_temp_sensor,
-      this->inlet_temp_sensor,
-      this->gas_dhw_set_temp_sensor,
-      this->gas_outlet_temp_sensor,
-      this->gas_inlet_temp_sensor,
-      this->water_flow_sensor,
-      this->water_utilization_sensor,
-      this->gas_total_sensor,
-      this->gas_current_sensor,
-      this->sh_set_temp_sensor,
-      this->sh_outlet_temp_sensor,
-      this->sh_return_temp_sensor,
-      this->outdoor_temp_sensor,
-      this->exhaust_temp_sensor,
-      this->dhw_boiler_set_temp_sensor,
-      this->heat_capacity_sensor,
-      this->total_dhw_usage_sensor,
-      this->total_operating_time_sensor,
-      this->cumulative_dwh_usage_hours_sensor,
-      this->cumulative_sh_usage_hours_sensor,
-      this->cumulative_domestic_usage_cnt_sensor,
-      this->days_since_install_sensor,
-      this->error_code_sensor,
-      this->error_level_sensor
-    };
-
-    for (sensor::Sensor *s : sensors) {
-        if (s != nullptr){
-            s->publish_state(NAN);
-        }
-    }
-
-    text_sensor::TextSensor *text_sensors[] = {
-      this->controller_version_sensor,
-      this->panel_version_sensor,
-      this->heating_mode_sensor,
-      this->device_type_sensor,
-      this->operating_state_sensor,
-      this->recirc_mode_sensor
-    };
-
-    for (text_sensor::TextSensor *t : text_sensors) {
-        if (t != nullptr){
-            t->publish_state("");
-        }
-    }
-    
-    binary_sensor::BinarySensor *binary_sensors[] = {
-      this->boiler_active_sensor,
-      this->conn_status_sensor,
-      this->recirc_running_sensor,
-      this->other_navilink_installed_sensor
-    };
-
-    for (binary_sensor::BinarySensor *b : binary_sensors) {
-        if (b != nullptr){
-            b->publish_state(false);
-        }
-    }
-
-    this->is_connected = false;
+  void Navien::on_error() {
+    // A failed UART read is not evidence that the pump stopped. The poll
+    // below decides link health from validated reports for this unit.
+    ESP_LOGD(TAG, "UART read interrupted, waiting for valid status");
   }
 
   void Navien::update_water_sensors(){
@@ -413,7 +471,7 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
       this->gas_total_sensor->publish_state(this->state.gas.accumulated_gas_usage);
 
     if (this->device_type_sensor != nullptr){
-      std::string device_type_str = device_type_to_str(this->state.device_type);
+      std::string device_type_str = device_type_to_str(reported_device_type_);
       this->device_type_sensor->publish_state(device_type_str);
     }
     if (this->heat_capacity_sensor != nullptr)
@@ -453,35 +511,20 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::update() {
-    ESP_LOGV(TAG, "Conn Status: received: %d, updated: %d", this->received_cnt, this->updated_cnt);
-
-    // here we track how many packets were received
-    // since the last update
-    // if Navien is connected and we receive packets, the
-    // received packet count should be greater than the last time
-    // we did an update. If it is not it means we no longer receive packets
-    // and therefore should change our status to disconnected
-    if (this->received_cnt > this->updated_cnt){
-      this->updated_cnt = this->received_cnt;
-      this->is_connected = true;
-    }else{
-      // We've been disconnected. Reset counters
-      this->is_connected = false;
-      this->received_cnt = 0;
-      this->updated_cnt = 0;
-    }
-
-    if (this->conn_status_sensor != nullptr)
-      this->conn_status_sensor->publish_state(this->is_connected);
-
-    if (this->other_navilink_installed_sensor != nullptr)
-      this->other_navilink_installed_sensor->publish_state(this->navien_link_->is_other_navilink_installed());
-
-    update_water_sensors();
-    update_gas_sensors();
+    process_pending_();
+    publish_timing_();
+    const bool connected = fresh_water_ || fresh_gas_;
+    if (!connected && is_connected) ESP_LOGW(TAG, "No valid status during the last poll");
+    is_connected = connected;
+    if (conn_status_sensor) conn_status_sensor->publish_state(connected);
+    if (!connected) return;  // Retain last known readings. Never synthesize pump OFF.
+    if (other_navilink_installed_sensor && navien_link_)
+      other_navilink_installed_sensor->publish_state(navien_link_->is_other_navilink_installed());
+    if (fresh_water_) update_water_sensors();
+    if (fresh_gas_) update_gas_sensors();
+    fresh_water_ = fresh_gas_ = false;
   }
 
-  
   void Navien::dump_config(){
     //ESP_LOGCONFIG(TAG, "Calling setup from dump_config");
     //this->setup();
@@ -553,7 +596,7 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
     }
   }
 
-  std::string Navien::device_type_to_str(DEVICE_TYPE type) {
+  std::string Navien::device_type_to_str(uint8_t type) {
     switch(type){
       case NO_DEVICE:
         return "No Device";
@@ -633,15 +676,7 @@ void NavienBase::send_scheduled_recirculation_off_cmd() {
 void NavienOnOffSwitch::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Switch '%s'...", navien_log_name(this));
 
-  bool initial_state = true;//this->get_initial_state_with_restore_mode().value_or(false);
-
-  // write state before setup
-  if (initial_state) {
-    this->turn_on();
-  } else {
-    this->turn_off();
-  }
-
+  // Wait for heater status. Only an explicit switch action may change power.
 }
 
 void NavienOnOffSwitch::write_state(bool state) {
