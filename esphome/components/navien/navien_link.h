@@ -15,86 +15,23 @@
 #endif
 #include "esphome/components/uart/uart.h"
 
-#include "navien_proto.h"
+#include "navien_bus.h"
+#include "navien_link_visitor.h"
 
 namespace esphome {
 namespace navien {
-
-  
-typedef enum{
-  INITIAL,
-  MARKER_FOUND,
-  HEADER_PARSED
-} READ_STATE;
-
-typedef union{
-  struct{
-    HEADER  hdr;
-    union{
-      GAS_DATA   gas;
-      WATER_DATA water;
-    };
-  };
-  uint8_t    raw_data[128];
-} RECV_BUFFER;
-
-typedef struct _NAVIEN_CMD {
-  uint8_t buffer[64];
-  uint8_t len;
-  _NAVIEN_CMD(const uint8_t *buffer, uint8_t length) {
-    len = std::min(length, static_cast<uint8_t>(sizeof(this->buffer)));
-    memcpy(this->buffer, buffer, len);
-  }
-} NAVIEN_CMD;
-
- /**
-  * UART connectivity interface that abstracts away the details of UART implementation
-  * which makes it possible to use the navien parser across platforms (esphome, aruin etc.)
-  */
-class NavienUartI{
-public:
-  virtual int     available() = 0;
-  virtual uint8_t peek_byte(uint8_t * byte) = 0; 
-  virtual uint8_t read_byte(uint8_t * byte) = 0;
-  virtual bool read_array(uint8_t * data, uint8_t len) = 0;
-  virtual void write_array(const uint8_t * data, uint8_t len) = 0; 
-};
-
-/**
- * Callback interface (per Gof Visitor pattern) for NavienLink to call
- * when it receives and parses various packets (water, gas, etc).
- */
-class NavienLinkVisitorI{
-public:
-  /**
-   * Called then the direction is from Navien to reporting device
-   * and type field is PACKET_DST_WATER
-   * @param water - the data payload of the water packet
-   * @param src - the source address from the packet header
-   */  
-  virtual void on_water(const WATER_DATA & water, uint8_t src) = 0;
-
-  /**
-   * Called then the direction is from Navien to reporting device
-   * and type field is PACKET_DST_GAS
-   * @param gas - the data payload of the gas packet
-   * @param src - the source address from the packet header
-   */  
-  virtual void on_gas(const GAS_DATA & gas, uint8_t src)   = 0;
-  virtual void on_error()     = 0;
-};
 
 
 /**
  * Encapsulates the knowledge of Navien protocol, relies on generalized Uart representation
  * for connectivity and calls the methods of NavienLinkVisitor callback when receives respective packets.
  */
-class NavienLink  {
+class NavienLink : public NavienBus, public NavienBusVisitorI {
 public:
   static NavienLink* get_instance(NavienUartI* uart = nullptr);
 public:
   static const uint8_t NAVIEN_CASCADE_MAX = 16;
-  NavienLink(NavienUartI* u) : uart(u) {
+  NavienLink(NavienUartI* u) : NavienBus(u, this) {
     memset(visitors_, 0, sizeof(visitors_));
   }
 
@@ -105,24 +42,17 @@ public:
    */
   void add_visitor(NavienLinkVisitorI *visitor, uint8_t src = 0) {
     if (visitor != nullptr && src < NAVIEN_CASCADE_MAX) {
+      visitor->set_link(this);
       visitors_[src] = visitor;
     }
   }
-
-  /**
-   * Reads whaterver data came through UART and attempts to interpret it as Navien protocol data.
-   * In case of success it calls methods of NavienLinkVisitorI with gas or water data (or an errror).
-   * It also send the regular heartbeat packets to the Navien heater
-   * Lastly, depending on the outcome of packet receiption this method updates the state of Navilink - connected or not
-   */
-  void receive(); // Implementation should call all registered visitors
 
   /**
    * Returns true if connected, otherwise false.
    *
   bool is_connected(){return this->connected;}
   */
-  
+
   /**
    * Returns true if we're sharing the RS485 bus with another NaviLink-like device, otherwise false.
    */
@@ -146,31 +76,6 @@ public:
    */
   uint8_t command_sys_type() const;
 
-  /**
-   * Raw capture: every frame received or sent, and any bytes found between
-   * frames, is logged as one hex line under the "navien.raw" tag. On a DEBUG
-   * build that always happens (at DEBUG level). Enabling capture logs the
-   * same lines at INFO, so it also works on an INFO build.
-   */
-  void set_raw_capture(bool enable) { this->raw_capture_ = enable; }
-  bool is_raw_capture() const { return this->raw_capture_; }
-
-  /**
-   * Send commands
-   */
-  void send_turn_on_cmd();
-  void send_turn_off_cmd();
-  void send_hot_button_cmd();
-  void send_scheduled_recirculation_on_cmd();
-  void send_scheduled_recirculation_off_cmd();
-  // Select tokenized NaviLink command encoding; bus scheduling is shared.
-  void set_navilink_timing(bool enable);
-  bool get_navilink_timing() const { return navilink_timing_; }
-  void send_dhw_set_temp_cmd(float temp);
-  // Space-heating (supply water) setpoint on combi / boiler units, deg C.
-  void send_sh_set_temp_cmd(float temp);
-
-  
 public:
   // Debug helper to print hex buffers
   static void print_buffer(const uint8_t *data, size_t length);
@@ -182,110 +87,36 @@ public:
   static float ot2c(uint8_t);
 
 protected:
-  /**
-   * Calculate the packet checksum
-   * @param buffer - the input buffer for the checksum to be calculated on
-   * @param len    - buffer length
-   * @param seed   - the seed value. There are two known values, either CHECKSUM_SEED_4B or CHECKSUM_SEED_62
-   */
-  static uint8_t checksum(const uint8_t * buffer, uint8_t len, uint16_t seed);
-  
-protected:
-  //  void    clear_buffer();
-  bool    seek_to_marker();
-
-
-  /**
-   * Data extraction routines.
-   * Copy the raw data from recv_buffer to internal representation
-   * in this->state where it is stored and reported upon "update" calls.
-   */
-
-  // Common entry point that is always called upon receipt of a valid packet
-  // calls parse_water/gas depending on the paket type
-  void parse_packet();
-
   // Called when we observe a control packet from another
-  // control device (not us). 
+  // control device (not us).
   void parse_control_packet();
 
-  // Called when we receive a status packet from Navien device 
+  // Called when we receive a status packet from Navien device
   void parse_status_packet();
 
 protected:
-  /**
-   * Put a command into the queue to be sent to the Navien unit.
-   *
-    * @param buffer - command to be sent
-    * @param len - length of command
-    * @param tries - number of times to send
-   */
-  void send_cmd(const uint8_t *buffer, uint8_t len, uint8_t tries = 2);
-  void on_error();
-  
-protected:
-  // Uart Send/Receive facility
-  NavienUartI*       uart;
+  // Dispatches a validated packet according to its direction.
+  void on_packet() override;
+  void on_error() override;
+  void on_cmd() override;
 
+protected:
   // Callback to be called when various packet types
   // are received
   // Visitor array for callbacks
   NavienLinkVisitorI *visitors_[NAVIEN_CASCADE_MAX];
 
-  // Keeps track of the state machine and iterates through
-  // initialized -> marker found -> header parsed -> data parsed -> initialized
-  READ_STATE   recv_state = INITIAL;
-
-  // Data received off the wire
-  RECV_BUFFER  recv_buffer;
-
   // Flag indicating if we've seen control packets that we didn't send, which means an actual NaviLink is also present
   bool other_navilink_installed = false;
 
-  // Buffer for queued commands.
-  // TODO: add thread safety - cmd_buffer is used in different thread contexts
-  std::list<NAVIEN_CMD> cmd_buffer;
+  // Pointer command queue. Commands own packet construction and lifetime.
+  std::list<NavienCmdI *> cmd_buffer;
+  NavienCmdPresence presence_command_;
 
   // System type byte reported by the unit, and an optional user override for
   // the one we send (0 = automatic).
   uint8_t unit_sys_type_ = SYS_TYPE_UNKNOWN;
   uint8_t command_sys_type_override_ = 0;
-
-  // Writes a packet, rewriting its system type byte (and checksum) when the
-  // unit needs a different one than the template carries.
-  void write_packet_(const uint8_t *data, uint8_t len);
-
-  // True for packets that another controller (a real NaviLink) sends to the
-  // unit, or specifically its NAVILINK_PRESENT. Ignores the system type byte.
-  bool is_from_other_controller_() const;
-  bool is_navilink_present_() const;
-
-  // Transmit only into a quiet bus (upstream PR #82). Writing the instant a
-  // packet ends can land on top of the unit's next packet - combi/boiler units
-  // send their gas and water packets back to back - and the command is lost
-  // without any error. receive() arms a reply when a packet ends;
-  // transmit_if_quiet_() sends it once the bus has been silent for TX_QUIET_MS.
-  static constexpr uint32_t TX_QUIET_MS = 20;  // ~40 byte-times at 19200 baud
-  // A frame still incomplete after this much silence is abandoned.
-  static constexpr uint32_t FRAME_TIMEOUT_MS = 100;
-  // A reply this long after the unit's last packet ended is skipped: the unit's
-  // next packet may be starting, and its first bytes can still sit in the UART
-  // FIFO where available() doesn't see them. Happens when the main loop stalls
-  // (e.g. while every sensor is published). Replies normally go out 20-40 ms
-  // after a packet; on an NFC-250 the next packet follows ~195 ms after one ends.
-  static constexpr uint32_t TX_LATE_MS = 100;
-  void arm_reply_();
-  void transmit_if_quiet_();
-  void send_reply_(bool in_other_controller_slot);
-  bool     tx_armed_ = false;                // a packet ended; a reply slot is owed
-  bool     tx_after_other_controller_ = false;  // another controller spoke
-  uint32_t last_rx_ms_ = 0;                  // last time bytes were seen on the bus
-  // Earliest time the last complete packet may have ended. receive() can't see
-  // when bytes arrived, only that they were there by this call, so a packet
-  // read in one go after a loop stall is dated back to the previous call.
-  uint32_t last_frame_ms_ = 0;
-  uint32_t poll_ms_ = 0;                     // when receive() last ran
-  uint32_t prev_poll_ms_ = 0;                // when it ran before that
 
   // Rate limit for warnings about malformed or unexpected frames.
   static constexpr uint32_t LOG_THROTTLE_MS = 60000;
@@ -295,25 +126,13 @@ protected:
   bool short_water_logged_ = false;
   bool short_gas_logged_ = false;
 
-  // Raw capture (see set_raw_capture()). Bytes skipped while looking for a
-  // frame marker are collected in junk_ and logged in chunks.
-  bool raw_capture_ = false;
-  uint8_t junk_[32];
-  uint8_t junk_len_ = 0;
-  bool raw_log_enabled_() const;
-  void log_raw_(const char *what, const uint8_t *data, size_t len);
-  void note_junk_(uint8_t byte);
-  void flush_junk_();
   bool should_log_(uint32_t &last_ms, bool &logged_once);
 
-  void send_recirc_cmd(uint8_t recirc_byte);
-  void send_tokened_cmd(uint8_t power_byte, uint8_t temp_byte, uint8_t recirc_byte, uint8_t repeats);
-  static constexpr uint8_t CMD_REPEATS = 3;       // recirculation (NaviLink sends 2)
-  static constexpr uint8_t POWER_REPEATS = 5;     // NaviLink sends 5
-  static constexpr uint8_t SETPOINT_REPEATS = 5;  // NaviLink sends 9-10
-  bool navilink_timing_{false};
+public:
+  // Command queue
+  void send_cmd(NavienCmdI *command);
 };
 
-  
+
 }  // namespace navien
 }  // namespace esphome

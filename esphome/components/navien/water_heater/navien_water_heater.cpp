@@ -36,19 +36,23 @@ WaterHeaterCallInternal NavienWaterHeater::make_call() {
 void NavienWaterHeater::control(const WaterHeaterCall &call) {
   if (parent == nullptr) {
     ESP_LOGE(TAG, "No Navien parent set");
+    return;
   }
   
   bool set_on_to = is_on();
+  bool power_requested = false;
 
   if (call.get_mode().has_value()) {
     set_on_to = (*call.get_mode() != WATER_HEATER_MODE_OFF);
+    power_requested = true;
   }
 
   if (call.get_on().has_value()) {
     set_on_to = *call.get_on();
+    power_requested = true;
   }
 
-  if (set_on_to != is_on()) {
+  if (power_requested) {
     if (set_on_to) {
       parent->send_turn_on_cmd();
     } else {

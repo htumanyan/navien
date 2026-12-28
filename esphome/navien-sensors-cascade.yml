@@ -44,7 +44,5 @@ sensor:
       device_class: temperature
       state_class: measurement
 
-switch:
-  - platform: navien
-    navien: navien_sub
-    name: ${friendly_name} Sub Power On/Off
+# The former subunit power switch was removed: entity commands for nonzero
+# source indexes are rejected because control packets target the main unit.

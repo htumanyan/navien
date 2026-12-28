@@ -30,6 +30,7 @@
 #endif
 
 #include "navien_link.h"
+#include "navien_device.h"
 #include "navien_proto.h"
 
 namespace esphome {
@@ -47,194 +48,29 @@ inline const char *navien_log_name(const EntityBase *entity) {
 }
 
 
-  typedef enum _DEVICE_POWER_STATE{
-    POWER_OFF,
-    POWER_ON
-  } DEVICE_POWER_STATE;
-
-  
-  typedef enum _DEVICE_RECIRC_MODE{
-    RECIRC_UNKNOWN,
-    RECIRC_OFF,
-    RECIRC_EXT_HOTBUTTON,
-    RECIRC_EXT_SCHEDULED,
-    RECIRC_INT_SCHEDULED,
-  } DEVICE_RECIRC_MODE;
-
-  typedef enum _DEVICE_UNITS{
-    CELSIUS,
-    FARENHEIT
-  } DEVICE_UNITS;
-
-  typedef enum _DEVICE_HEATING_MODE{
-    HEATING_MODE_IDLE = 0x00,
-    HEATING_MODE_DOMESTIC_HOT_WATER_RECIRCULATING = 0x08,
-    HEATING_MODE_SPACE_HEATING = 0x10,
-    HEATING_MODE_DOMESTIC_HOT_WATER_DEMAND = 0x20,
-    HEATING_MODE_DOMESTIC_HOT_WATER_INDIRECT = 0x40  // indirect tank heating, as reported by an NHB-110H
-  } DEVICE_HEATING_MODE;
-
-
-  //based on https://github.com/rudybrian/PyNavienSmartController
-  typedef enum _DEVICE_TYPE{
-    NO_DEVICE,
-    NPE,
-    NCB,
-    NHB,
-    CAS_NPE,
-    CAS_NHB,
-    NFB,
-    CAS_NFB,
-    NFC,
-    NPN,
-    CAS_NPN,
-    NPE2,
-    CAS_NPE2,
-    NCB_H,
-    NVW,
-    CAS_NVW,
-    NHB_H,    // 16, reported by an NHB-110H
-    // Newer models, not captured on the bus yet. 18, 19 and 23 are unused.
-    CAS_NHB_H    = 17,
-    NFB700_C     = 20,
-    CAS_NFB700_C = 21,
-    NCB700       = 22,
-    NFB700_H     = 24,
-    CAS_NFB700_H = 25
-  } DEVICE_TYPE;
-
-  /**
-   * True for models with space heating: combi boilers (NCB, NCB-H, NFC,
-   * NCB700, NFB700-C) and boilers (NHB, NHB-H, NFB, NFB700-H and their
-   * cascades). Their gas packet reports DHW
-   * and space-heating values separately, while the water packet's temperatures
-   * can belong to the heating loop (seen on NHB-H). See doc/combi_boilers.md.
-   */
-  inline bool has_space_heating(DEVICE_TYPE type) {
-    switch (type) {
-      case NCB:
-      case NHB:
-      case CAS_NHB:
-      case NFB:
-      case CAS_NFB:
-      case NFC:
-      case NCB_H:
-      case NHB_H:
-      case CAS_NHB_H:
-      case NFB700_C:
-      case CAS_NFB700_C:
-      case NCB700:
-      case NFB700_H:
-      case CAS_NFB700_H:
-        return true;
-      default:
-        return false;
-    }
-  }
-
-
-  //based on https://github.com/ificator/navien_ha
-  typedef enum _OPERATING_STATE{
-    STANDBY = 0x14,
-    DEMAND = 0x15,
-    STARTUP = 0x20, 
-    PRE_PURGE_1 = 0x28,
-    PRE_PURGE_2 = 0x29,
-    PRE_IGNITION = 0x2A,
-    IGNITION = 0x2B,
-    FLAME_ON = 0x2C,
-    RAMP_UP = 0x2D,
-    ACTIVE_COMBUSTION = 0x33,
-    WATER_ADJUSTMENT_VALVE_OPERATION = 0x34,
-    FLAME_OFF = 0x3C,
-    POST_PURGE_1 = 0x46,
-    POST_PURGE_2 = 0x47,
-    SHUTTING_DOWN = 0x48,
-    DHW_WAIT = 0x49 //DHW Wait / Set Point Match depending on model
-  } OPERATING_STATE;
-
-  typedef struct{
-    struct{
-      float dhw_set_temp;
-      float outlet_temp;
-      float inlet_temp;
-      float flow_lpm;
-      uint8_t utilization;
-      bool boiler_active;
-      bool scheduled_recirc_allowed;
-      bool recirc_running;
-      uint16_t error_code;
-      uint8_t error_level;
-      float exhaust_temp;        // NHB-H only, NAN otherwise
-      float dhw_boiler_set_temp; // NHB-H only, NAN otherwise
-    } water;
-    struct{
-      float  dhw_set_temp;
-      float  outlet_temp;
-      float  inlet_temp;
-      uint16_t accumulated_gas_usage;
-      uint16_t current_gas_usage;
-      float  sh_set_temp;
-      float  sh_outlet_temp; // combi (and space heat?) models
-      float  sh_return_temp; // combi (and space heat?) models
-      float  outdoor_temp;
-      uint8_t heat_capacity;
-      uint16_t total_dhw_usage;
-      uint16_t total_operating_time;
-      uint16_t cumulative_dwh_usage_hours;
-      uint16_t cumulative_sh_usage_hours;
-      uint16_t cumulative_domestic_usage_cnt;
-      uint16_t days_since_install;
-    } gas;
-
-    uint16_t cumulative_domestic_usage_cnt;
-    uint16_t days_since_install;
-    std::string controller_version;
-    std::string panel_version;
-    OPERATING_STATE operating_state;
-    DEVICE_HEATING_MODE heating_mode;
-    DEVICE_TYPE device_type;
-    DEVICE_POWER_STATE  power;
-    DEVICE_RECIRC_MODE  recirculation;
-    DEVICE_UNITS        units;
-    bool hotbutton_mode_enabled;  // From GAS packet - true if HotButton mode is configured
-  } NAVIEN_STATE;
-
-
   // Forward declaration
 
-  class NavienBase : public NavienLinkVisitorI {
+  class NavienBase : public NavienDevice {
   public:
     NavienBase();
 
     virtual void setup();
 
     void set_uart(esphome::uart::UARTComponent* uart) { uart_ = uart; }
-    void set_src(uint8_t src) { src_ = src; }
     // Force the system type byte of outgoing commands (0 = automatic)
     void set_command_sys_type(uint8_t sys_type) { command_sys_type_ = sys_type; }
-    // Log every RS-485 frame at INFO (see NavienLink::set_raw_capture)
+    // Log every RS-485 frame at INFO (see NavienBus::set_raw_capture)
     void set_raw_capture(bool enable);
     // 0 = auto (navilink on original NPE-A units, legacy otherwise), 1 = legacy, 2 = navilink
     void set_command_mode(uint8_t mode) { command_mode_ = mode; }
 
-    void send_turn_on_cmd();
-    void send_turn_off_cmd();
-    void send_hot_button_cmd();
-    void send_dhw_set_temp_cmd(float temp);
-    void send_sh_set_temp_cmd(float temp);  // combi / boiler units, deg C
-    void send_scheduled_recirculation_on_cmd();
-    void send_scheduled_recirculation_off_cmd();
-  protected:
-    void track_recirc_target_(int8_t target);
-    void check_recirc_target_(bool allowed);
-    static constexpr uint32_t RECIRC_CONFIRM_MS = 8000;
-    static constexpr uint8_t RECIRC_MAX_RETRIES = 3;
-    int8_t recirc_target_{-1};
-    uint32_t recirc_cmd_ms_{0};
-    uint8_t recirc_retries_{0};
-  public:
-
+    bool send_turn_on_cmd();
+    bool send_turn_off_cmd();
+    bool send_hot_button_cmd();
+    bool send_dhw_set_temp_cmd(float temp);
+    bool send_sh_set_temp_cmd(float temp);  // combi / boiler units, deg C
+    bool send_scheduled_recirculation_on_cmd();
+    bool send_scheduled_recirculation_off_cmd();
   public:
     void set_dhw_set_temp_sensor(sensor::Sensor *sensor) { dhw_set_temp_sensor = sensor; }
     void set_inlet_temp_sensor(sensor::Sensor *sensor) { inlet_temp_sensor = sensor; }
@@ -357,7 +193,6 @@ inline const char *navien_log_name(const EntityBase *entity) {
     NavienLink *navien_link_;
     uint8_t command_mode_{0};
     esphome::uart::UARTComponent* uart_;
-    uint8_t src_;
     uint8_t command_sys_type_ = 0;
     bool raw_capture_ = false;
     bool is_rt;
@@ -366,9 +201,6 @@ inline const char *navien_log_name(const EntityBase *entity) {
   class Navien : public PollingComponent, public NavienBase {
   public:
     Navien() {
-      updated_cnt = 0;
-      received_cnt = 0;
-      is_connected = false;
       navien_link_ = nullptr;
     }
 
@@ -382,7 +214,7 @@ inline const char *navien_log_name(const EntityBase *entity) {
     // unit's reported SH setpoint (deg C). has_data() is false until the
     // first status packet, when every value is still its zero default.
     float get_sh_set_temp_c() const { return state.gas.sh_set_temp; }
-    bool has_data() const { return is_connected; }
+    bool has_data() const { return is_connected() && has_gas_data(); }
 
     DEVICE_TYPE get_device_type() const { return state.device_type; }
     bool is_space_heating_device() const { return has_space_heating(state.device_type); }
@@ -434,9 +266,8 @@ inline const char *navien_log_name(const EntityBase *entity) {
     float dhw_inlet_temp_c() const;
 
   protected:
-    // Data, extracted from gas and water packers and stored
-    // Once the "update" is called this data gets reported to readers.
-    NAVIEN_STATE state = {};
+    std::string controller_version;
+    std::string panel_version;
 
     // True once a gas packet has been decoded (cleared on comm errors)
     bool gas_received = false;
@@ -452,25 +283,6 @@ inline const char *navien_log_name(const EntityBase *entity) {
     virtual void on_water(const WATER_DATA & water, uint8_t src);
     virtual void on_gas(const GAS_DATA & gas, uint8_t src);
     virtual void on_error();
-
-  protected:
-  /**
-   * These two variabls keep track of how many updates
-   * have we received from Navien and how many we sent updates
-   * to HA. The former should be > the latter if we keep receiving
-   * statuses from navien since the last update to HA, which means we
-   * are connected.
-   */
-    // How many packets were received
-    uint32_t received_cnt;
-
-    // How many packets were updated
-    uint32_t updated_cnt;
-
-
-    // true if connected to Navien.
-    // otherwie - false.
-    bool is_connected;
 
   public:
     bool is_hotbutton_mode_enabled() const { return state.hotbutton_mode_enabled; }

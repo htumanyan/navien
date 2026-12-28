@@ -83,7 +83,9 @@ sed 's/^#include "navien.h"$/#include "navien_link.h"/' \
 "${CXX:-c++}" -std=c++17 -g \
   "-fsanitize=$SANITIZERS" -fno-sanitize-recover=all -fno-omit-frame-pointer \
   -I"$build_dir" -I"$source_dir" \
-  "$build_dir/navien_link.cpp" "$test_dir/regression.cpp" -o "$build_dir/regression"
+  "$build_dir/navien_link.cpp" "$source_dir/navien_bus.cpp" \
+  "$source_dir/navien_device.cpp" "$source_dir/navien_cmd.cpp" \
+  "$test_dir/regression.cpp" -o "$build_dir/regression"
 perl -e '
   $SIG{ALRM} = sub { kill "KILL", $pid; waitpid $pid, 0; die "Test timed out after 15 seconds\n" };
   $pid = fork();

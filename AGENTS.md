@@ -86,6 +86,7 @@ If protocol parsing changes:
 - Treat all inbound RS-485 data as untrusted:
   - Validate lengths before indexing
   - Verify checksums/CRCs if available
+  - **Do not modify `NavienLink::checksum()` without explicit user instruction.** Restore/use the baseline rolling-XOR implementation exactly.
 
 ### Logging
 - Use ESPHome logging macros (`ESP_LOGD`, `ESP_LOGI`, `ESP_LOGW`).
