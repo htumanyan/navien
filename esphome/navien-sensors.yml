@@ -106,7 +106,9 @@ sensor:
       # 1 m³ gas = 9131 kcal; 1 Therm = 25193 kcal.
       filters:
         - lambda: return x * 9131.0 / 25193.0 / 10.0;
-      unit_of_measurement: "Therms"
+      unit_of_measurement: "thm"
+      device_class: energy
+      state_class: total_increasing
       accuracy_decimals: 1
     gas_current:
       id: gas_current_btu
@@ -156,11 +158,9 @@ sensor:
       id: error_level
       name: "${friendly_name} Error Level${sensor_suffix}"
 
-  # HA-compatible gas sensors. These are disabled by default; enable them in
-  # the ESPHome integration if you want Energy Dashboard compatibility.
-  #
-  # "Therms" is not a valid HA unit for device_class gas, so we provide CCF.
-  # 1 CCF ~= 1.038 Therms.
+  # Optional volume-based gas sensor for Energy Dashboard setups using CCF.
+  # Use either the therm energy sensor or the CCF volume sensor, not both.
+  # 1 CCF ~= 1.038 therms.
   - platform: copy
     source_id: gas_total_therms
     name: "${friendly_name} Accumulated Gas Usage CCF${sensor_suffix}"
