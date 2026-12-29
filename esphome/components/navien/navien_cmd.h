@@ -5,138 +5,76 @@
 namespace esphome {
 namespace navien {
 
-struct NAVIEN_STATE;
 class NavienBusI;
 
-class NavienCmdI {
+/**
+ * Everything we currently want the heater to change, kept as the control packet
+ * that asks for it.
+ *
+ * The setters write into the packet, and it is resent until the primary unit has
+ * reported every setting in it, or until the attempts run out. A reported setting
+ * is removed from the packet right away. When none is left, a single all-zero
+ * packet is sent.
+ *
+ * The hot button counts its own attempts: it is a press rather than a value, so
+ * other requests must not prolong it.
+ *
+ * This class knows nothing about the link or its visitors: Navien calls the
+ * setters, and NavienLink feeds it reports and decides when it may send.
+ */
+class NavienCommand {
  public:
   /**
-   * Produce this command's next transmission. The command chooses whether to
-   * use the bus's checksum-generating or raw-send path. Return true when this
-   * slot was handled; return false when there is currently no packet to send.
+   * How many times the packet is sent after the latest request. Transmit slots
+   * are about 200 ms apart, so this is roughly 4 seconds.
    */
-  virtual bool send(NavienBusI &bus, uint8_t sys_type) = 0;
+  static constexpr uint8_t MAX_ATTEMPTS = 20;
 
-  /** Return true when this command has completed and may leave the Link queue. */
-  virtual bool is_complete() = 0;
-};
+  void set_power(bool on);
+  /** Setpoints are in deg C. Return false, changing nothing, when out of range. */
+  bool set_dhw_temperature(float celsius);
+  bool set_sh_temperature(float celsius);
+  void set_recirculation(bool on);
+  void press_hot_button();
 
-class NavienCmdBase : public NavienCmdI {
- public:
-  explicit NavienCmdBase(NAVIEN_STATE *state);
-  bool send(NavienBusI &bus, uint8_t sys_type) override;
-  bool is_complete() override;
+  /** Forget everything, e.g. because the heater went away. */
+  void clear();
+  bool pending() const;
 
- protected:
-  virtual uint8_t *get_packet(uint8_t &len, uint8_t sys_type);
-  void reset(const uint8_t *packet, uint8_t target, uint8_t attempts, bool checksum_precomputed = false);
-  virtual bool target_reached() const = 0;
-  virtual bool timed_out() const;
-  bool fresh_water() const;
-  bool fresh_gas() const;
-  virtual bool uses_gas() const { return false; }
-  virtual bool report_valid() const;
+  /** Reports from the primary unit. They confirm settings that were already sent. */
+  void on_water(const WATER_DATA &water);
+  void on_gas(const GAS_DATA &gas);
 
-  NAVIEN_STATE *state_ = nullptr;
-  uint8_t packet_[sizeof(ACKNOWLEDGEMENT)] = {};
-  uint8_t target_ = 0;
-  uint8_t attempts_ = 0;
-  uint8_t sent_count_ = 0;
-  uint32_t water_at_send_ = 0;
-  uint32_t gas_at_send_ = 0;
-  bool sent_ = false;
-  uint32_t observed_water_ = 0;
-  uint32_t observed_gas_ = 0;
-  uint32_t first_sent_packet_ = 0;
-  uint32_t report_count_ = 0;
-  bool checksum_precomputed_ = false;
-  bool packet_checksum_precomputed_ = false;
-};
-
-class NavienTokenCmd : public NavienCmdBase {
- public:
-  explicit NavienTokenCmd(NAVIEN_STATE *state);
-  bool is_complete() override;
-
- protected:
-  uint8_t *get_packet(uint8_t &len, uint8_t sys_type) override;
-  void send_packet(const uint8_t *packet, uint8_t target, uint8_t attempts, bool checksum_precomputed);
-  void replace_packet(const uint8_t *packet, uint8_t target, uint8_t attempts, bool checksum_precomputed);
-  bool timed_out() const override;
+  /** Send the next packet. Return false when there is nothing to send. */
+  bool send(NavienBusI &bus, uint8_t sys_type);
 
  private:
-  uint8_t release_packet_[sizeof(ACKNOWLEDGEMENT)] = {};
-  uint8_t handoff_packet_[sizeof(ACKNOWLEDGEMENT)] = {};
-  uint8_t pending_packet_[sizeof(ACKNOWLEDGEMENT)] = {};
-  uint8_t pending_target_ = 0;
-  uint8_t pending_attempts_ = 0;
-  bool waiting_release_ = false;
-  bool release_due_ = false;
-  bool release_sent_ = false;
-  bool has_release_ = false;
-  bool release_checksum_precomputed_ = false;
-  bool pending_checksum_precomputed_ = false;
+  // Bytes of the packet that hold settings, 0 = no change
+  static constexpr uint8_t POWER = 8;
+  static constexpr uint8_t DHW_TEMPERATURE = 9;
+  static constexpr uint8_t SH_TEMPERATURE = 10;
+  static constexpr uint8_t FLAGS = 11;  // Recirculation and hot button
+
+  bool set_temperature(uint8_t offset, float celsius);
+  bool settings_pending() const;  // Everything but the hot button
+  bool hot_button_pending() const;
+
+  // The system type and the checksum are filled in on every send
+  uint8_t packet[19] = {PACKET_MARKER, SYS_TYPE_NPE, PACKET_SRC_CONTROL, PACKET_SRC_STATUS, PACKET_DIR_CONTROL, 0x0C, 0x4F};
+
+  // Sends left, MAX_ATTEMPTS = the latest request was not sent yet
+  uint8_t attempts = 0;
+  uint8_t hot_button_attempts = 0;
+
+  bool release_pending = false;
+  uint8_t device_type = 0;  // DEVICE_TYPE, from the gas report
 };
 
-class NavienCmdPower : public NavienTokenCmd {
- public:
-  explicit NavienCmdPower(NAVIEN_STATE *state);
-  void send(bool on, bool tokened, uint32_t now);
- protected:
-  bool target_reached() const override;
-};
-
-class NavienCmdTemperature : public NavienTokenCmd {
- public:
-  explicit NavienCmdTemperature(NAVIEN_STATE *state);
-  bool send(float temperature, bool space_heating, bool tokened, uint32_t now);
- private:
-  bool target_reached() const override;
-  bool uses_gas() const override;
-  bool report_valid() const override;
-  bool space_heating_ = false;
-};
-
-class NavienCmdRecirculation : public NavienTokenCmd {
- public:
-  explicit NavienCmdRecirculation(NAVIEN_STATE *state);
-  void send(bool on, bool tokened, uint32_t now);
- protected:
-  bool target_reached() const override;
-};
-
-class NavienCmdSendOnly : public NavienCmdBase {
- public:
-  explicit NavienCmdSendOnly(NAVIEN_STATE *state);
-  void send(const uint8_t *packet, uint8_t target, uint8_t attempts);
- protected:
-  bool target_reached() const override { return sent_count_ >= attempts_; }
-};
-
-class NavienCmdEvent : public NavienCmdI {
- public:
-  explicit NavienCmdEvent(NAVIEN_STATE *state);
-  bool send(NavienBusI &bus, uint8_t sys_type) override;
-  bool is_complete() override;
-  void send();
-
- private:
-  uint8_t *get_packet(uint8_t &len, uint8_t sys_type);
-  const NAVIEN_STATE *state_ = nullptr;
-  uint8_t sent_count_ = 0;
-  uint32_t first_sent_packet_ = 0;
-  uint32_t water_at_send_ = 0;
-  bool release_due_ = false;
-  bool release_sent_ = false;
-  uint8_t packet_[sizeof(ACKNOWLEDGEMENT)] = {};
-  bool packet_checksum_precomputed_ = false;
-};
-
-class NavienCmdPresence : public NavienCmdI {
+/** Tells the unit that a NaviLink is connected. Sent when no command is pending. */
+class NavienCmdPresence {
  public:
   /** Send the precomputed NHB-H presence frame for 0x04 and the NPE frame otherwise. */
-  bool send(NavienBusI &bus, uint8_t sys_type) override;
-  bool is_complete() override { return false; }
+  void send(NavienBusI &bus, uint8_t sys_type);
 };
 
 }  // namespace navien

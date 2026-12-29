@@ -125,15 +125,13 @@ static bool test_history() {
       ++unexpected;
     }
     if (spec.kind == Kind::control || spec.kind == Kind::navilink_present) {
-      // Compare the supported un-tokenized setpoint encoder with captured bytes.
+      // Compare the setpoint encoder with captured bytes.
       const auto *b = spec.bytes;
       if (spec.kind == Kind::control && b[1] == 5 && !b[12] && (b[9] || b[10])) {
         Uart tx;
         Link link(&tx);
-        StateObserver device;
-        link.add_visitor(&device);
-        device.on_water(WATER_DATA{}, PACKET_SRC_STATUS);
-        assert(device.queue_temperature((b[9] ? b[9] : b[10]) / 2.0f, b[10] != 0, false, 0));
+        if (b[9]) assert(link.command().set_dhw_temperature(b[9] / 2.0f));
+        if (b[10]) assert(link.command().set_sh_temperature(b[10] / 2.0f));
         link.send_slot();
         assert(tx.last_write_size == spec.size);
         assert(memcmp(tx.last_write, b, spec.size) == 0);

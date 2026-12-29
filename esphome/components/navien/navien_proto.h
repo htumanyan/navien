@@ -128,42 +128,51 @@ const uint8_t SYS_STATUS_2_DISPLAY_UNITS = 0x01;
 const uint8_t SYS_STATUS_2_HOTBUTTON_ENABLED = 0x04;
 
 /**
- * Hardcoded command packets. Some commands have no uses data. Therefore rather than assemblying a packet
- * we just pre-compute/hardcode and just send the static const buffer when need to send the command.
+ * Values of the settings in the control packet (type 0x4F), which NavienCommand sends to change them.
+ * A setting that is 0 is left unchanged. For example, this turns the unit on:
  *
- *                                                                                                  on/off
- *				             0xF7			 			    byte
+ *   byte  0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 16 17 18
+ *         F7 05 0F 50 10 0C 4F 00 0A 00 00 00 00 00 00 00 00 00 CE
+ *                                 |  |  |  |                    checksum
+ *                                 |  |  |  recirculation and hot button flags
+ *                                 |  |  space-heating setpoint, deg C * 2
+ *                                 |  DHW setpoint, deg C * 2
+ *                                 power
+ *
+ * NaviLink sends the packet with all settings at 0 once the unit reports that the command has been
+ * actioned. It doesn't seem to be strictly necessary since the unit did whatever we asked anyway,
+ * but maybe some units need it for some reason, so we do the same.
  */
-const uint8_t MAX_CMD_PACKET_LEN = 32;
+// Power (byte 8). These are values rather than flags. The unit reports the result in
+// WATER_DATA.system_power, see POWER_STATUS_ON_OFF_MASK
+const uint8_t CMD_POWER_ON  = 0x0A;
+const uint8_t CMD_POWER_OFF = 0x0B;
 
-const uint8_t TURN_OFF_CMD[]   =        {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x0b,   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0A};
-const uint8_t TURN_ON_CMD[]    =        {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x0a,   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xCE};
+/**
+ * Bitmask values for the recirculation and hot button byte (byte 11) of the control packet.
+ * NOTE: these differ from the RECIRC_STATUS_FLAG_* bits in which the unit reports the result.
+ */
+// In HotButton mode: triggers hot button recirculation, like pressing the physical button.
+// Reported as RECIRC_STATUS_FLAG_HOTBUTTON_ON
+const uint8_t CMD_HOT_BUTTON = 0x01;
+// When in scheduled recirculation mode, this enables recirculation. NaviLink sends this either when you
+// disable a schedule (since that's equivalent to telling the machine to always recirculate), or when the
+// scheduled time block starts. It seems that when using a NaviLink, the schedule itself is kept either in
+// the cloud or on the NaviLink itself, and it just tells the water heater when to enable/disable recirculation.
+// Once turned on, the unit will immediately run a recirculation cycle, and then continue to do so based on
+// its internal logic until it receives CMD_RECIRC_OFF.
+// Reported as RECIRC_STATUS_FLAG_SCHEDULED_ON
+// NOTE: if you send this or CMD_RECIRC_OFF while a real NaviLink is also connected, the NaviLink will
+// immediately send its own command to reset the unit to whatever state it thinks it should be in!
+const uint8_t CMD_RECIRC_ON  = 0x08;
+// When in scheduled recirculation mode, this turns off recirculation. NaviLink sends this either when you
+// enable a schedule, or when the scheduled time block ends. Off has its own bit, because 0 means "no change"
+const uint8_t CMD_RECIRC_OFF = 0x10;
 
-const uint8_t HOT_BUTTON_PRESS_CMD[] =  {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x00,   0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x6A};
-
-const uint8_t RECIRC_ON_CMD[]        =  {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x00,   0x00, 0x00, 0x08, 0xD9, 0x00, 0x00, 0x00, 0x00, 0x00, 0xD0};
-//  F7,05,0F,50,10,0C,4F,00,00,00,00,08,D9,00,00,00,00,00,D0
-
-// When in scheduled recirculation mode, this enables recirculation. NaviLink sends this either when you disable a schedule (since that's equivalent to telling the 
-// machine to always recirculate), or when the scheduled time block starts. It seems that when using a NaviLink, the schedule itself is kept either in the cloud or 
-// on the NaviLink itself, and it just tells the water heater when to enable/disable recirculation.
-// Once turned on, the unit will immediately run a recirculation cycle, and then continue to do so based on its internal logic until it receives the 
-// SCHEDULED_RECIRC_OFF_CMD command.
-// NOTE: if you send one of these commands while a real NaviLink is also connected, the NaviLink will immediately send its own command to reset the unit to whatever
-// state it thinks it should be in!
-const uint8_t SCHEDULED_RECIRC_ON_CMD[]  =  {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x00,   0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xEE};
-// When in scheduled recirculation mode, this turns off recirculation. NaviLink sends this either when you enable a schedule, or when the scheduled time block ends.
-const uint8_t SCHEDULED_RECIRC_OFF_CMD[] =  {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x00,   0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0};
-
-//                                                                                                               temp
-const uint8_t DHW_SET_TEMP_CMD_TEMPLATE[] =  {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x00,   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
-                                            //F7              05    0F    50    10    0C    4F    00      00       5E    00    00    00    00    00    00    00    00  84
-
-// This is sent after we see a status packet that shows that the command we sent has been actioned.
-// It doesn't seem to be strictly necessary since the unit did whatever we asked anyway, but the NaviLink 
-// does this, so maybe some units need it for some reason.
-const uint8_t ACKNOWLEDGEMENT[] =  {PACKET_MARKER, 0x05, 0x0F, 0x50, 0x10, 0x0c, 0x4f, 0x00,   0x00,   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x2A};
-
+/**
+ * Hardcoded presence packets. They carry no user data, so rather than assembling a packet
+ * we just send the static const buffer.
+ */
 // This is sent when there's no command pending, to tell the unit that we're here and active
 const uint8_t NAVILINK_PRESENT[] = {PACKET_MARKER, SYS_TYPE_NPE, 0x0F, 0x50, 0x10, 0x03, 0x4a, 0x00, 0x01, 0x55};
 const uint8_t NAVILINK_PRESENT_NHB_H[] = {PACKET_MARKER, SYS_TYPE_NHB_H, 0x0F, 0x50, 0x10, 0x03, 0x4a, 0x00, 0x01, 0xD5};

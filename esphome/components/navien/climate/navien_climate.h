@@ -19,7 +19,7 @@ public:
   void setup() override;
   void dump_config() override;
 
-  void set_parent(Navien * parent_);
+  void set_parent(Navien * parent);
 
   /**
    * Abstract methods of the Climate class that must be overriden

@@ -73,7 +73,7 @@ void NavienLink::parse_status_packet(){
     expected_len = sizeof(GAS_DATA);
     break;
   default:
-    if (this->should_log_(this->last_unknown_log_ms_, this->unknown_logged_)) {
+    if (this->should_log_(this->last_unknown_log_ms, this->unknown_logged)) {
       ESP_LOGD(TAG, "Unhandled status packet SRC:0x%02X DST:0x%02X type 0x%02X len %u:",
                hdr.src, hdr.dst, hdr.sys_type, hdr.len);
       NavienLink::print_buffer(this->recv_buffer.raw_data, HDR_SIZE + hdr.len + 1);
@@ -82,7 +82,7 @@ void NavienLink::parse_status_packet(){
   }
 
   if (hdr.len < expected_len) {
-    bool &logged = hdr.dst == PACKET_DST_WATER ? this->short_water_logged_ : this->short_gas_logged_;
+    bool &logged = hdr.dst == PACKET_DST_WATER ? this->short_water_logged : this->short_gas_logged;
     if (!logged) {
       logged = true;
       ESP_LOGI(TAG, "Rejecting short status packet SRC:0x%02X DST:0x%02X: %u bytes, expected at least %u:",
@@ -92,8 +92,8 @@ void NavienLink::parse_status_packet(){
     return;
   }
 
-  if (hdr.sys_type != this->unit_sys_type_) {
-    this->unit_sys_type_ = hdr.sys_type;
+  if (hdr.sys_type != this->unit_sys_type) {
+    this->unit_sys_type = hdr.sys_type;
     ESP_LOGI(TAG, "Unit reports system type 0x%02X (SRC:0x%02X); sending commands with system type 0x%02X",
              hdr.sys_type, hdr.src, this->command_sys_type());
   }
@@ -107,16 +107,21 @@ void NavienLink::parse_status_packet(){
              water.unknown_06,
              water.unknown_32,
              water.recirculation_enabled);
+    // Commands go to the primary unit, so only its reports can confirm them
+    if (hdr.src == PACKET_SRC_STATUS)
+      this->control_command.on_water(water);
     for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i)
-      if (visitors_[i]) visitors_[i]->on_water(water, hdr.src);
+      if (visitors[i]) visitors[i]->on_water(water, hdr.src);
     break;
   }
   case PACKET_DST_GAS: {
     GAS_DATA gas;
     std::memcpy(&gas, this->recv_buffer.raw_data + HDR_SIZE, sizeof(gas));
     ESP_LOGD(TAG, "SRC:0x%02X => Gas", hdr.src);
+    if (hdr.src == PACKET_SRC_STATUS)
+      this->control_command.on_gas(gas);
     for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i)
-      if (visitors_[i]) visitors_[i]->on_gas(gas, hdr.src);
+      if (visitors[i]) visitors[i]->on_gas(gas, hdr.src);
     break;
   }
   }
@@ -162,22 +167,14 @@ void NavienLink::on_packet() {
 void NavienLink::on_error() {
   ESP_LOGD(TAG, "Notifying visitors of communication error");
   for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i) {
-    if (visitors_[i]) visitors_[i]->on_error();
+    if (visitors[i]) visitors[i]->on_error();
   }
 }
 
 void NavienLink::on_cmd() {
-  NavienBusI &bus = *this;
-  NavienCmdI *command = cmd_buffer.empty() ? nullptr : cmd_buffer.front();
-  if (command != nullptr && command->is_complete()) {
-    cmd_buffer.pop_front();
-    command = cmd_buffer.empty() ? nullptr : cmd_buffer.front();
-  }
-
-  if (command != nullptr) {
-    if (command->send(bus, this->command_sys_type()))
-      return;
-  }
+  // One packet per slot: a pending command goes first
+  if (this->control_command.send(*this, this->command_sys_type()))
+    return;
 
   /// Prevents collision with another NaviLink device on the bus.
   /// If we see a NAVILINK_PRESENT packet from another device, we skip
@@ -187,27 +184,20 @@ void NavienLink::on_cmd() {
 
   /// Since there is no other NaviLink device on the bus,
   /// we should send our presence command to ensure the unit knows we're here.
-  this->presence_command_.send(bus, this->command_sys_type());
-}
-
-void NavienLink::send_cmd(NavienCmdI *command) {
-  if (!command) return;
-  for (NavienCmdI *queued : cmd_buffer)
-    if (queued == command) return;
-  cmd_buffer.push_back(command);
+  this->presence_command.send(*this, this->command_sys_type());
 }
 
 uint8_t NavienLink::command_sys_type() const {
-  if (this->command_sys_type_override_ != 0)
-    return this->command_sys_type_override_;
+  if (this->command_sys_type_override != 0)
+    return this->command_sys_type_override;
 
-  switch (this->unit_sys_type_) {
+  switch (this->unit_sys_type) {
   case SYS_TYPE_UNKNOWN:
   case SYS_TYPE_NPE:
   case SYS_TYPE_NCB_H:
     return SYS_TYPE_NPE;
   default:
-    return this->unit_sys_type_;
+    return this->unit_sys_type;
   }
 }
 

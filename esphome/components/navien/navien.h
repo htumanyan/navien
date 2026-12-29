@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cinttypes>
-#include <list>
 
 #include "esphome/core/component.h"
 #include "esphome/core/entity_base.h"
@@ -56,13 +55,11 @@ inline const char *navien_log_name(const EntityBase *entity) {
 
     virtual void setup();
 
-    void set_uart(esphome::uart::UARTComponent* uart) { uart_ = uart; }
+    void set_uart(esphome::uart::UARTComponent* uart) { this->uart = uart; }
     // Force the system type byte of outgoing commands (0 = automatic)
-    void set_command_sys_type(uint8_t sys_type) { command_sys_type_ = sys_type; }
+    void set_command_sys_type(uint8_t sys_type) { command_sys_type = sys_type; }
     // Log every RS-485 frame at INFO (see NavienBus::set_raw_capture)
     void set_raw_capture(bool enable);
-    // 0 = auto (navilink on original NPE-A units, legacy otherwise), 1 = legacy, 2 = navilink
-    void set_command_mode(uint8_t mode) { command_mode_ = mode; }
 
     bool send_turn_on_cmd();
     bool send_turn_off_cmd();
@@ -90,7 +87,6 @@ inline const char *navien_log_name(const EntityBase *entity) {
     void set_heating_mode_sensor(text_sensor::TextSensor *sensor) { heating_mode_sensor = sensor; }
     void set_conn_status_sensor(binary_sensor::BinarySensor *sensor) { conn_status_sensor = sensor; }
     void set_recirc_mode_sensor(text_sensor::TextSensor *sensor) { recirc_mode_sensor = sensor; }
-    void set_command_mode_sensor(text_sensor::TextSensor *sensor) { command_mode_sensor = sensor; }
     void set_sh_set_temp_sensor(sensor::Sensor *sensor) { sh_set_temp_sensor = sensor; }
     void set_sh_outlet_temp_sensor(sensor::Sensor *sensor) { sh_outlet_temp_sensor = sensor; }
     void set_sh_return_temp_sensor(sensor::Sensor *sensor) { sh_return_temp_sensor = sensor; }
@@ -170,7 +166,6 @@ inline const char *navien_log_name(const EntityBase *entity) {
     text_sensor::TextSensor *device_type_sensor = nullptr;
     text_sensor::TextSensor *operating_state_sensor = nullptr;
     text_sensor::TextSensor *recirc_mode_sensor = nullptr;
-    text_sensor::TextSensor *command_mode_sensor = nullptr;
 
     binary_sensor::BinarySensor *boiler_active_sensor = nullptr;
     binary_sensor::BinarySensor *conn_status_sensor = nullptr;
@@ -190,11 +185,14 @@ inline const char *navien_log_name(const EntityBase *entity) {
     NavienWaterHeater *water_heater = nullptr;
 #endif
 
-    NavienLink *navien_link_;
-    uint8_t command_mode_{0};
-    esphome::uart::UARTComponent* uart_;
-    uint8_t command_sys_type_ = 0;
-    bool raw_capture_ = false;
+    // Where to put commands, or nullptr (and a log message) if we can't send any
+    NavienCommand *command_target();
+
+    NavienLink *navien_link;
+    NavienCommand *command = nullptr;  // Only set for the primary unit
+    esphome::uart::UARTComponent* uart;
+    uint8_t command_sys_type = 0;
+    bool raw_capture = false;
     bool is_rt;
   };
 
@@ -204,7 +202,7 @@ inline const char *navien_log_name(const EntityBase *entity) {
       updated_cnt = 0;
       received_cnt = 0;
       is_connected = false;
-      navien_link_ = nullptr;
+      navien_link = nullptr;
     }
 
     virtual float get_setup_priority() const { return setup_priority::HARDWARE; }

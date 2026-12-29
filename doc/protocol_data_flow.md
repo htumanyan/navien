@@ -11,7 +11,7 @@ This document summarizes observed and inferred data-flow rules for Navien packet
 | `src` | `0x01` | Peer/panel endpoint used by observed handshake/control-init traffic | Header comments and observed traffic |
 | `src` | `0x0F` | Local gateway/controller ID (outbound sender) | Outbound builders set `src=0x0F` |
 | `src` | `0x50` | Primary boiler telemetry source | Main parser status path, CRC seed `0x4B` branch |
-| `src` | `0x50..0x5F` | Cascade unit source range (`0x50` base + unit index) | `Navien::on_water/on_gas` filter uses `PACKET_SRC_STATUS + src_`; Navien uses `0x50` and above for cascaded units (second, third, ... up to 15 units) |
+| `src` | `0x50..0x5F` | Cascade unit source range (`0x50` base + unit index) | `Navien::on_water/on_gas` filter uses `PACKET_SRC_STATUS + src`; Navien uses `0x50` and above for cascaded units (second, third, ... up to 15 units) |
 
 ### Destination (`dst`)
 
@@ -29,7 +29,7 @@ This document summarizes observed and inferred data-flow rules for Navien packet
 | `direction` | `0x10` | Control packet path |
 | `direction` | `0x90` | Status packet path |
 | parser gate | `direction == 0x90` | Required for status packet parsing |
-| status apply gate | `src == 0x50 + src_` | Required per-instance for water/gas state apply |
+| status apply gate | `src == 0x50 + src` | Required per-instance for water/gas state apply |
 
 ## Observed / Inferred Flow Patterns
 
@@ -51,39 +51,34 @@ This document summarizes observed and inferred data-flow rules for Navien packet
 | `direction in {0x90, 0x10} and src == 0x50` | Receive checksum uses seed `0x4B` |
 | `direction in {0x90, 0x10} and src != 0x50` | Receive checksum uses seed `0x62` |
 | `direction == 0x90 and dst in {0x50, 0x0F}` | Status segment routed to water/gas callbacks |
-| `src == 0x50 + src_` (in Navien instance) | Water/gas state applied for matching unit only |
+| `src == 0x50 + src` (in Navien instance) | Water/gas state applied for matching unit only |
 
-## Queued Control Commands
+## Control Commands
 
-Entity commands use a `std::list` FIFO with a capacity of eight pointers to
-persistent command objects per state visitor. List nodes allocate dynamically;
-command objects and release storage are owned by the visitor. Power, DHW
-temperature, space-heating temperature, and scheduled
-recirculation each have their own command object. A newer request for the same
-setting replaces its queued or active target without changing its FIFO position;
-an identical encoded target and command mode do not restart it. Up to four
-HotButton events can be pending, each with its own FIFO position. Power,
-temperature and scheduled recirculation commands are sent in quiet reply slots
-and retried until the requested state is reported after a transmission. Power
-and recirculation use the water report; space-heating temperature uses the gas
-report. DHW temperature uses the gas report for space-heating models and the
-water report for identified tankless models. Unknown or unidentified models do
-not confirm DHW commands. Reports from a different source or reports received
-before the latest transmission attempt do not confirm a command. Each attempt
-captures the target visitor's current water and gas report revisions; only a
-valid, subsequent relevant report can confirm it.
+All settings travel in one 19-byte control packet (`0x4F`). `NavienCommand`
+holds the requested value of each one, and zero means "no change":
 
-A communication error invalidates water and gas reports for confirmation but
-leaves the decoded state cached. Confirmation requires the relevant report to
-arrive after the error as well as after the latest transmission. DHW confirmation
-also requires a gas report since the error to identify the model. When the
-reported device type changes, a tankless DHW command requires a water report from
-after that change; a water report from the previous type cannot confirm it.
+| Byte | Setting | Values | Confirmed by |
+|---:|---|---|---|
+| 8 | Power | `0x0A` on, `0x0B` off | Water report, byte 9 bit 0 |
+| 9 | DHW setpoint | Half-degrees C | Water report for tankless models, gas report for models with space heating |
+| 10 | Space-heating setpoint | Half-degrees C | Gas report |
+| 11 | Scheduled recirculation | `0x08` on, `0x10` off | Water report |
+| 11 | Hot button | `0x01` | Water report, hot button active flag |
+| 12 | Token | Always `0x00` | - |
+
+Some controllers put a varying value in byte 12. We found no code that produces
+it in the NaviLink Light firmware, and no proof that units need it, so we leave
+it at zero.
+
+`NavienLink` owns the `NavienCommand` and decides when it may transmit: one
+packet per slot, once the bus has been quiet for 20 ms after a received frame.
+`Navien` only calls its setters.
 
 ## Connection Activity
 
 Each `Navien` instance tracks its own source. Every valid water or gas report
-from `0x50 + src_` increments `received_cnt`; other sources and malformed
+from `0x50 + src` increments `received_cnt`; other sources and malformed
 packets do not. `Navien::update()` compares it with `updated_cnt`, the count at
 the previous update. If it grew, the source is connected. If not, the source is
 marked disconnected and both counters are reset.
@@ -100,76 +95,42 @@ NaviLink-detection sensors. Previously published values remain visible in Home
 Assistant and are not replaced with fabricated zero or false readings. With
 `real_time` enabled, readings resume with the first valid report.
 
-Disconnecting does not clear the command queue. Commands are rejected until the
-first valid report since boot, but are accepted during a later outage. A command
-that is still pending when a source goes silent can be transmitted when it
-returns.
+While the primary unit is disconnected, every update also drops its pending
+commands, so that an old request can't reach the unit when it returns. A command
+requested during an outage is dropped at the next update. Commands are rejected
+until the first valid report since boot.
 
 ## Command Attempts
 
-Visitor commands using legacy encoding have at most two transmissions. Tokenized power and DHW
-commands have at most five; tokenized scheduled recirculation has at most three.
-Tokenized power, DHW and scheduled recirculation send their primary transmissions
-in consecutive eligible slots, followed by their same-token release in the next
-eligible slot. If the requested state is confirmed sooner, the release follows
-that confirmation. After the release, the command continues to wait for fresh
-state confirmation. After the last primary attempt, three subsequent valid,
-relevant reports without a match exhaust the confirmation window. Only valid
-reports from the command's source and relevant water or gas report type count;
-malformed, unrelated, and wrong-source frames do not. A separate 15-second
-total deadline starts with the first primary attempt, even when nonmatching
-reports continue or no further eligible slots are available. Neither reports
-nor time before the first attempt count against a pending command. While a
-retry still needs an eligible slot, ongoing relevant reports do not cause
-report-count exhaustion, but the total deadline still applies.
-Each tokenized command retains its
-same-token release independently of the FIFO capacity. If an already-sent
-tokenized setting is replaced before its release, that release is transmitted
-before the latest target, even when further updates arrive in the meantime.
-The latest target gets a fresh retry count, total deadline, and report baseline; it
-cannot be confirmed by a report received before its own transmission. A HotButton
-command sends up to two presses, then waits for a fresh water report showing the
-HotButton active bit before sending its release. If no such report arrives, it
-attempts the release after 15 seconds from the first press. A matching active bit
-does not prove a new press was accepted if it was already set. While connected,
-a release remains pending until an eligible slot is available. A full queue rejects new command objects but accepts updates to a setting
-already in the queue. With another NaviLink present, its existing slot restrictions
-still apply; a release can therefore remain pending until an eligible slot
-appears. A delayed retry of the full recirculation group is not implemented;
-its timing and behavior require future hardware validation.
+All settings follow the same rule. The packet is sent in each available slot until:
 
-The link polls every visitor on each receive loop, including loops with no
-frames. Each visitor decides when its active command is complete, has exhausted
-its report window, or has timed out, and advances its own FIFO. The link selects
-ready visitor commands and the legacy link queue in round-robin order. Once a
-visitor's command starts, that visitor retains its turn through retries and
-the wait for confirmation, until completion or timeout. Any required release
-retains the turn until it can be sent; unrelated visitor commands and legacy
-groups cannot interleave. Legacy command groups likewise retain their turn
-until the group ends. When nothing is ready, the link sends `NAVILINK_PRESENT`
-in an eligible quiet slot only when no other NaviLink is present.
-`get_packet(len, now)` is called only after the link has validated an eligible
-transmit slot and is ready to hand the packet to the UART. It records each
-primary attempt's current source-matched report revisions and timestamp,
-advances the retry count, and advances send-only press or release steps. It
-must return a valid fixed command packet; an implementation returning a null
-pointer or invalid length must not change attempt counts, baselines, timers,
-or send-only state. The link rejects such a packet, but cannot undo mutations
-made by a broken implementation. Tests inspect transmitted UART data rather
-than calling `get_packet` to peek. A UART
-write has no success return value: a write attempt is not proof of delivery or
-physical execution, and setting completion requires a subsequent matching
-report.
-The public link API retains its original fixed-repeat behavior. Queueing and
-reported-state matching do not prove physical execution; a unit may ignore a
-command, and model-specific report fields can behave differently. In
-particular, the gas report is required to identify the appropriate DHW source.
+- the primary unit has reported every requested value, or
+- it has been sent 20 times since the latest request (about 4 seconds with slots 200 ms apart), which
+  logs a warning, or
+- the primary unit is disconnected.
+
+There is no timer. Settings requested together share the packet and its attempt
+count. A setting leaves the packet as soon as it is reported, while the others
+stay. Any new request restarts the count, and giving up drops everything that is
+still in the packet.
+
+The hot button is the exception: it has its own count of 20. It is a press
+rather than a value, so changing another setting must not prolong it.
+
+Only reports from `0x50` count, and only after the latest request was sent at
+least once. An unconfirmed DHW setpoint keeps being sent until a gas report has
+identified the model, because combi units can report heating-loop values in the
+water report. A matching report does not prove that our packet caused it: for
+example, the hot button may already have been active.
+
+After the last setting has been confirmed or given up, one all-zero control
+packet is sent. Otherwise, when there is nothing to send, the link sends
+`NAVILINK_PRESENT`, unless another NaviLink is present on the bus.
 
 All existing control templates target destination `0x50`. Cascade telemetry
 sources do not establish how to address individual cascade units, so
 `NavienBase` rejects entity commands for nonzero source indexes with a warning.
-Telemetry remains available for those sources, and the public link API is
-unchanged. The cascade example no longer exposes the subunit power switch;
+Telemetry remains available for those sources. The cascade example no longer exposes the subunit power switch;
 its subunit sensors and the primary-unit controls remain available.
 
 Example using existing NPE framing:
@@ -179,13 +140,13 @@ Control: F7 05 0F 50 10 0C 4F 00 0A 00 00 00 00 00 00 00 00 00 CE
 Decoded: controller 0F -> unit 50, power on (byte 8 = 0A)
 
 Recirc:  F7 05 0F 50 10 0C 4F 00 00 00 00 08 00 00 00 00 00 00 EE
-Decoded: controller 0F -> primary unit 50, scheduled recirculation on (byte 11 = 08, no token)
+Decoded: controller 0F -> primary unit 50, scheduled recirculation on (byte 11 = 08)
 
 Water:   F7 05 50 50 90 22 42 00 00 25 14 56 49 49 00 00 00 00 00 00 88 C2 00 20 02 00 00 00 21 03 99 08 00 02 00 00 00 00 00 00 65
 Decoded: source 50, power on (byte 9 = 25, bit 0 set), DHW setpoint 43 C (byte 11 = 56, in half-degrees C)
 ```
 
-The water frame confirms a queued power-on command only when received from the
-configured source after the command has been transmitted. NCB-H and other
+The water frame confirms a power-on command only when received from the primary
+unit after the command has been transmitted. NCB-H and other
 space-heating models use their gas DHW setpoint for temperature confirmation;
 their command system-type selection remains unchanged.

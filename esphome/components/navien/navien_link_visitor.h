@@ -1,11 +1,9 @@
 #pragma once
 
-#include "navien_cmd.h"
+#include "navien_proto.h"
 
 namespace esphome {
 namespace navien {
-
-class NavienLink;
 
 /**
  * Callback interface (per Gof Visitor pattern) for NavienLink to call
@@ -29,7 +27,6 @@ public:
    */
   virtual void on_gas(const GAS_DATA & gas, uint8_t src)   = 0;
   virtual void on_error()     = 0;
-  virtual void set_link(NavienLink *link) { (void) link; }
 };
 
 }  // namespace navien

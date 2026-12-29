@@ -2,7 +2,6 @@
 #include <string.h>
 
 #include "navien_device.h"
-#include "navien_link.h"
 
 namespace esphome {
 namespace navien {
@@ -24,49 +23,17 @@ static float ot2c(uint8_t value) {
   return sign * mag;
 }
 
-bool NavienDevice::queue_power(bool on, bool tokened, uint32_t now) {
-  if (!state.packet_revision || !link_) return false;
-  power_command_.send(on, tokened, now);
-  link_->send_cmd(&power_command_);
-  return true;
-}
-
-bool NavienDevice::queue_temperature(float temp, bool space_heating, bool tokened, uint32_t now) {
-  if (!state.packet_revision || !link_) return false;
-  NavienCmdTemperature &command = space_heating ? heating_command_ : dhw_command_;
-  if (!command.send(temp, space_heating, tokened, now)) return false;
-  link_->send_cmd(&command);
-  return true;
-}
-
-bool NavienDevice::queue_recirculation(bool on, bool tokened, uint32_t now) {
-  if (!state.packet_revision || !link_) return false;
-  recirculation_command_.send(on, tokened, now);
-  link_->send_cmd(&recirculation_command_);
-  return true;
-}
-
-bool NavienDevice::queue_hot_button() {
-  if (!state.packet_revision || !link_) return false;
-  hot_button_.send();
-  link_->send_cmd(&hot_button_);
-  return true;
-}
-
 void NavienDevice::on_error() {
   state.water_valid = false;
   state.gas_valid = false;
-  state.dhw_water_valid = false;
 }
 
 void NavienDevice::on_water(const WATER_DATA &water, uint8_t src) {
   /// check if the packet is addressed to us. If not, ignore it.
-  if (src != PACKET_SRC_STATUS + this->src_)
+  if (src != PACKET_SRC_STATUS + this->src)
     return;
 
-  ++state.packet_revision;
-
-  this->state.hot_button_active = water.recirculation_enabled & RECIRC_STATUS_FLAG_HOTBUTTON_ON;
+  state.packet_received = true;
 
   this->state.power = water.system_power & POWER_STATUS_ON_OFF_MASK ? POWER_ON : POWER_OFF;
   if (this->state.device_type == NCB_H) {
@@ -106,14 +73,12 @@ void NavienDevice::on_water(const WATER_DATA &water, uint8_t src) {
     this->state.water.exhaust_temp = NAN;
     this->state.water.dhw_boiler_set_temp = NAN;
   }
-  state.water_revision++;
   state.water_valid = true;
-  state.dhw_water_valid = true;
 }
 
 void NavienDevice::on_gas(const GAS_DATA &gas, uint8_t src) {
-  if (src != PACKET_SRC_STATUS + this->src_) return;
-  ++state.packet_revision;
+  if (src != PACKET_SRC_STATUS + this->src) return;
+  state.packet_received = true;
 
   this->state.gas.dhw_set_temp = t2c(gas.dhw_set_temp);
   this->state.gas.outlet_temp = t2c(gas.outlet_temp);
@@ -123,7 +88,6 @@ void NavienDevice::on_gas(const GAS_DATA &gas, uint8_t src) {
   this->state.gas.sh_return_temp = t2c(gas.sh_return_temp);
   this->state.gas.outdoor_temp = ot2c(gas.outdoor_temp);
   DEVICE_TYPE device_type = static_cast<DEVICE_TYPE>(gas.device_type);
-  if (this->state.device_type != device_type) this->state.dhw_water_valid = false;
   this->state.device_type = device_type;
   this->state.gas.heat_capacity = gas.heat_capacity * 0.5f;
   this->state.gas.total_dhw_usage = gas.cumulative_domestic_usage_cnt_hi << 8 | gas.cumulative_domestic_usage_cnt_lo;
@@ -136,13 +100,7 @@ void NavienDevice::on_gas(const GAS_DATA &gas, uint8_t src) {
   this->state.days_since_install = gas.days_since_install_hi << 8 | gas.days_since_install_lo;
   this->state.cumulative_domestic_usage_cnt = gas.cumulative_domestic_usage_cnt_hi << 8 | gas.cumulative_domestic_usage_cnt_lo;
   this->state.hotbutton_mode_enabled = gas.system_status_2 & SYS_STATUS_2_HOTBUTTON_ENABLED;
-  state.gas_revision++;
   state.gas_valid = true;
-}
-
-NavienDevice::NavienDevice()
-    : power_command_(&state), dhw_command_(&state), heating_command_(&state),
-      recirculation_command_(&state), hot_button_(&state) {
 }
 
 }  // namespace navien

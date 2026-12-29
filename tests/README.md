@@ -18,8 +18,6 @@ The shell runner creates temporary ESPHome header
 stubs, replaces only the broad `navien.h` include with `navien_link.h`, and
 compiles the production parser unchanged otherwise. No ESPHome installation
 or heater is required. All UART writes go to a fixed-size mock buffer.
-The test harness adds no dynamic allocation; the production command queue
-retains its existing `std::list` allocation behavior.
 An external 15-second timeout also catches hangs before the test executable
 reaches `main`, including sanitizer startup failures.
 
@@ -27,12 +25,12 @@ Coverage:
 
 - All 256 declared payload lengths, both header-only and with buffered bodies.
 - Rejection before a body read, notification of multiple visitors, unchanged
-  queued commands, and recovery through noise and another oversized header.
+  pending commands, and recovery through noise and another oversized header.
 - Captured water/gas packets from `src/checksum.cpp`, with both checksum seeds,
   callback payload/source checks, bad checksums, and NaviLink detection.
 - Every split point in a water frame, including header and checksum splits.
 - A failed read at every byte position in a water frame, followed by recovery
-  and queued-command transmission.
+  and pending-command transmission.
 - Complete and partial gas frames arriving during a water frame callback.
 - Timeout drains at every incomplete frame length, including clock rollover.
 - The 20 ms quiet interval after failed normal reads and timeout drains,
@@ -72,8 +70,10 @@ fragmentation, callback counts, source, payload, quiet-bus behavior and rejectio
 of a copy of each report with a flipped checksum bit. Inter-unit controls
 should produce no telemetry or communication errors.
 
-Command tests pin FIFO order, retries, power, hot-button press/release,
-scheduled recirculation, DHW and space-heating setpoints, and unit conversions.
+Command tests cover the encoding of every setting, repeats until confirmed,
+giving up after 20 attempts, several settings in one packet, newer requests,
+dropping everything after an outage, the all-zero packet that follows, and which
+report confirms the DHW setpoint on each model.
 The two synthetic setpoint checksum bytes are regression baselines from the existing
 implementation. They have no independent hardware confirmation.
 
@@ -95,10 +95,9 @@ Replay preserves order, without simulating wall-clock timing.
 Tests compare both production checksum seeds against the supplied values for
 106 complete and 13 missing-checksum vectors. Missing bytes stay missing.
 Tests check status callback payloads and selected field conversions, control
-corruption, presence detection and supported un-tokenized setpoint encoding.
+corruption, presence detection and setpoint encoding without a token.
 The 40 narrative observations remain evidence for device-level tests. The
-harness does not simulate heater responses, token generation or ESPHome
-entity publication.
+harness does not simulate heater responses or ESPHome entity publication.
 
 Both short cascade replies are tested after a full water packet. Neither
 may publish stale water data. The retransmission branch already handles them.

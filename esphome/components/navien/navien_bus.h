@@ -74,11 +74,11 @@ class NavienBus : public NavienBusI {
    * build that always happens (at DEBUG level). Enabling capture logs the
    * same lines at INFO, so it also works on an INFO build.
    */
-  void set_raw_capture(bool enable) { this->raw_capture_ = enable; }
-  bool is_raw_capture() const { return this->raw_capture_; }
+  void set_raw_capture(bool enable) { this->raw_capture = enable; }
+  bool is_raw_capture() const { return this->raw_capture; }
 
  protected:
-  NavienBus(NavienUartI *uart, NavienBusVisitorI *visitor) : uart(uart), visitor_(visitor) {}
+  NavienBus(NavienUartI *uart, NavienBusVisitorI *visitor) : uart(uart), visitor(visitor) {}
   enum class ReceiveState : uint8_t { SEEKING_MARKER, RECEIVING_PACKET };
   bool seek_to_marker();
   bool read_bytes_with_timeout(uint8_t expected);
@@ -100,13 +100,13 @@ class NavienBus : public NavienBusI {
   static constexpr uint32_t TX_QUIET_MS = 20;
   static constexpr uint8_t TX_BUFFER_SIZE = 64;
   NavienUartI *uart;
-  NavienBusVisitorI *visitor_;
-  ReceiveState recv_state_ = ReceiveState::SEEKING_MARKER;
+  NavienBusVisitorI *visitor;
+  ReceiveState recv_state = ReceiveState::SEEKING_MARKER;
   NAVIEN_PACKET recv_buffer;
-  uint8_t recv_size_ = 0;
-  uint32_t last_rx_ms_ = 0;
-  bool raw_capture_ = false;
-  bool reply_pending_ = false;
+  uint8_t recv_size = 0;
+  uint32_t last_rx_ms = 0;
+  bool raw_capture = false;
+  bool reply_pending = false;
 
  public:
   void send(uint8_t *buffer, uint8_t len) override;

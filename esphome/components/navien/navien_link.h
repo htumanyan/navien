@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstring>
-#include <list>
 
 #include "esphome/core/helpers.h"
 
@@ -16,6 +15,7 @@
 #include "esphome/components/uart/uart.h"
 
 #include "navien_bus.h"
+#include "navien_cmd.h"
 #include "navien_link_visitor.h"
 
 namespace esphome {
@@ -32,7 +32,7 @@ public:
 public:
   static const uint8_t NAVIEN_CASCADE_MAX = 16;
   NavienLink(NavienUartI* u) : NavienBus(u, this) {
-    memset(visitors_, 0, sizeof(visitors_));
+    memset(visitors, 0, sizeof(visitors));
   }
 
   /**
@@ -42,8 +42,7 @@ public:
    */
   void add_visitor(NavienLinkVisitorI *visitor, uint8_t src = 0) {
     if (visitor != nullptr && src < NAVIEN_CASCADE_MAX) {
-      visitor->set_link(this);
-      visitors_[src] = visitor;
+      this->visitors[src] = visitor;
     }
   }
 
@@ -62,19 +61,25 @@ public:
    * System type byte (header byte 1) from the unit's status packets,
    * SYS_TYPE_UNKNOWN until the first valid status packet.
    */
-  uint8_t get_unit_sys_type() const { return this->unit_sys_type_; }
+  uint8_t get_unit_sys_type() const { return this->unit_sys_type; }
 
   /**
    * Force the system type byte used in our control packets.
    * 0 (default) picks it automatically from the unit's status packets,
    * see command_sys_type().
    */
-  void set_command_sys_type(uint8_t sys_type) { this->command_sys_type_override_ = sys_type; }
+  void set_command_sys_type(uint8_t sys_type) { this->command_sys_type_override = sys_type; }
 
   /**
    * System type byte our control packets will carry.
    */
   uint8_t command_sys_type() const;
+
+  /**
+   * The settings to be sent to the primary unit. The link sends them when the
+   * bus allows it.
+   */
+  NavienCommand &command() { return this->control_command; }
 
 public:
   // Debug helper to print hex buffers
@@ -104,33 +109,29 @@ protected:
   // Callback to be called when various packet types
   // are received
   // Visitor array for callbacks
-  NavienLinkVisitorI *visitors_[NAVIEN_CASCADE_MAX];
+  NavienLinkVisitorI *visitors[NAVIEN_CASCADE_MAX];
 
   // Flag indicating if we've seen control packets that we didn't send, which means an actual NaviLink is also present
   bool other_navilink_installed = false;
 
-  // Pointer command queue. Commands own packet construction and lifetime.
-  std::list<NavienCmdI *> cmd_buffer;
-  NavienCmdPresence presence_command_;
+  // What we want the primary unit to change, and what we send when that is nothing
+  NavienCommand control_command;
+  NavienCmdPresence presence_command;
 
   // System type byte reported by the unit, and an optional user override for
   // the one we send (0 = automatic).
-  uint8_t unit_sys_type_ = SYS_TYPE_UNKNOWN;
-  uint8_t command_sys_type_override_ = 0;
+  uint8_t unit_sys_type = SYS_TYPE_UNKNOWN;
+  uint8_t command_sys_type_override = 0;
 
   // Rate limit for warnings about malformed or unexpected frames.
   static constexpr uint32_t LOG_THROTTLE_MS = 60000;
-  uint32_t last_unknown_log_ms_ = 0;
-  bool unknown_logged_ = false;
+  uint32_t last_unknown_log_ms = 0;
+  bool unknown_logged = false;
   // Short status packets are a property of the model: reported once per type.
-  bool short_water_logged_ = false;
-  bool short_gas_logged_ = false;
+  bool short_water_logged = false;
+  bool short_gas_logged = false;
 
   bool should_log_(uint32_t &last_ms, bool &logged_once);
-
-public:
-  // Command queue
-  void send_cmd(NavienCmdI *command);
 };
 
 

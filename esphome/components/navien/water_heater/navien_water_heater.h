@@ -12,7 +12,7 @@ class NavienBase;
 class NavienWaterHeater : public water_heater::WaterHeater, public Component {
 public:
   NavienWaterHeater();
-  void set_parent(NavienBase * parent_);
+  void set_parent(NavienBase * parent);
 
   virtual void setup() override;
   virtual void dump_config() override;

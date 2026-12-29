@@ -55,8 +55,8 @@ void NavienClimate::control(const climate::ClimateCall &call){
   }
 }
 
-  void NavienClimate::set_parent(Navien * parent_){
-    this->parent = parent_;
+  void NavienClimate::set_parent(Navien * parent){
+    this->parent = parent;
     parent->set_climate(this);
   }
 }

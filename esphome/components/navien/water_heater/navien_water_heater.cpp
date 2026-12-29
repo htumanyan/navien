@@ -11,8 +11,8 @@ static const char *TAG = "navien.weater_heater";
 NavienWaterHeater::NavienWaterHeater() {
 }
 
-void NavienWaterHeater::set_parent(NavienBase * parent_) {
-  this->parent = parent_;
+void NavienWaterHeater::set_parent(NavienBase * parent) {
+  this->parent = parent;
   this->parent->set_water_heater(this);
 }
 

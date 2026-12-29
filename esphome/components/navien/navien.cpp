@@ -13,52 +13,54 @@ namespace navien {
 namespace {
 class NavienEspUartAdapter : public NavienUartI {
  public:
-  void set_uart(esphome::uart::UARTComponent *uart) { uart_ = uart; }
+  void set_uart(esphome::uart::UARTComponent *uart) { this->uart = uart; }
   uint32_t get_current_time() override { return millis(); }
-  int available() override { return uart_ ? uart_->available() : 0; }
+  int available() override { return uart ? uart->available() : 0; }
   uint8_t peek_byte(uint8_t *byte) override {
-    if (!uart_) return 0;
-    return uart_->peek_byte(byte) ? 1 : 0;
+    if (!uart) return 0;
+    return uart->peek_byte(byte) ? 1 : 0;
   }
   uint8_t read_byte(uint8_t *byte) override {
-    if (!uart_) return 0;
-    return uart_->read_byte(byte) ? 1 : 0;
+    if (!uart) return 0;
+    return uart->read_byte(byte) ? 1 : 0;
   }
   bool read_array(uint8_t *data, uint8_t len) override {
-    if (!uart_) return false;
-    return uart_->read_array(data, len);
+    if (!uart) return false;
+    return uart->read_array(data, len);
   }
   void write_array(const uint8_t *data, uint8_t len) override {
-    if (!uart_) return;
-    uart_->write_array(data, len);
+    if (!uart) return;
+    uart->write_array(data, len);
   }
 
  private:
-  esphome::uart::UARTComponent *uart_ = nullptr;
+  esphome::uart::UARTComponent *uart = nullptr;
 };
 
 NavienEspUartAdapter global_uart_adapter;
 }  // namespace
 
-NavienBase::NavienBase() : navien_link_(nullptr), uart_(nullptr), is_rt(false) {}
+NavienBase::NavienBase() : navien_link(nullptr), uart(nullptr), is_rt(false) {}
 
 void NavienBase::setup() {
-  if (!uart_) {
+  if (!uart) {
     ESP_LOGE(TAG, "UART interface not set");
     return;
   }
-  global_uart_adapter.set_uart(uart_);
-  navien_link_ = NavienLink::get_instance(&global_uart_adapter);
-  if (navien_link_ != nullptr) {
-    navien_link_->add_visitor(this, src_);
-    if (command_sys_type_ != 0) {
-      ESP_LOGI(TAG, "Commands will use system type 0x%02X (set by command_sys_type)", command_sys_type_);
-      navien_link_->set_command_sys_type(command_sys_type_);
+  global_uart_adapter.set_uart(uart);
+  navien_link = NavienLink::get_instance(&global_uart_adapter);
+  if (navien_link != nullptr) {
+    navien_link->add_visitor(this, src);
+    // Commands are addressed to the primary unit
+    if (src == 0)
+      command = &navien_link->command();
+    if (command_sys_type != 0) {
+      ESP_LOGI(TAG, "Commands will use system type 0x%02X (set by command_sys_type)", command_sys_type);
+      navien_link->set_command_sys_type(command_sys_type);
     }
     // In case raw capture was switched on before the link existed
-    if (raw_capture_)
-      navien_link_->set_raw_capture(true);
-    set_link(navien_link_);
+    if (raw_capture)
+      navien_link->set_raw_capture(true);
   } else {
     ESP_LOGE(TAG, "Failed to acquire NavienLink singleton");
   }
@@ -67,70 +69,70 @@ void NavienBase::setup() {
   // NavienBase implementation
 
 void NavienBase::set_raw_capture(bool enable) {
-  raw_capture_ = enable;
-  if (navien_link_) navien_link_->set_raw_capture(enable);
+  raw_capture = enable;
+  if (navien_link) navien_link->set_raw_capture(enable);
 }
 
-static bool command_source_allowed(uint8_t src) {
-  if (src == 0) return true;
-  ESP_LOGW(TAG, "Cannot send commands for cascade source %u: command destination is the primary unit", src);
-  return false;
+NavienCommand *NavienBase::command_target() {
+  if (src != 0) {
+    ESP_LOGW(TAG, "Cannot send commands for cascade source %u: command destination is the primary unit", src);
+    return nullptr;
+  }
+  if (command == nullptr || !state.packet_received) {
+    ESP_LOGW(TAG, "Command ignored - no data from the unit yet");
+    return nullptr;
+  }
+  return command;
 }
 
 bool NavienBase::send_turn_on_cmd() {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_power(true, command_mode_ == 2 || (command_mode_ == 0 && state.device_type == NPE), millis())) {
-    ESP_LOGW(TAG, "Command queue full; cannot queue power on");
-    return false;
-  }
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  target->set_power(true);
   return true;
 }
+
 bool NavienBase::send_turn_off_cmd() {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_power(false, command_mode_ == 2 || (command_mode_ == 0 && state.device_type == NPE), millis())) {
-    ESP_LOGW(TAG, "Command queue full; cannot queue power off");
-    return false;
-  }
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  target->set_power(false);
   return true;
 }
+
 bool NavienBase::send_hot_button_cmd() {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_hot_button()) {
-    ESP_LOGW(TAG, "Command queue full; cannot queue hot button");
-    return false;
-  }
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  target->press_hot_button();
   return true;
 }
+
 bool NavienBase::send_dhw_set_temp_cmd(float temp) {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_temperature(temp, false, command_mode_ == 2 || (command_mode_ == 0 && state.device_type == NPE), millis())) {
-    ESP_LOGW(TAG, "Cannot queue DHW setpoint %.1f C: invalid value or queue full", temp);
-    return false;
-  }
-  return true;
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  if (target->set_dhw_temperature(temp)) return true;
+  ESP_LOGW(TAG, "Invalid DHW setpoint %.1f C", temp);
+  return false;
 }
+
 bool NavienBase::send_sh_set_temp_cmd(float temp) {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_temperature(temp, true, false, millis())) {
-    ESP_LOGW(TAG, "Cannot queue space-heating setpoint %.1f C: invalid value or queue full", temp);
-    return false;
-  }
-  return true;
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  if (target->set_sh_temperature(temp)) return true;
+  ESP_LOGW(TAG, "Invalid space-heating setpoint %.1f C", temp);
+  return false;
 }
+
 bool NavienBase::send_scheduled_recirculation_on_cmd() {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_recirculation(true, command_mode_ == 2 || (command_mode_ == 0 && state.device_type == NPE), millis())) {
-    ESP_LOGW(TAG, "Command queue full; cannot queue recirculation on");
-    return false;
-  }
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  target->set_recirculation(true);
   return true;
 }
+
 bool NavienBase::send_scheduled_recirculation_off_cmd() {
-  if (!command_source_allowed(src_) || !navien_link_) return false;
-  if (!queue_recirculation(false, command_mode_ == 2 || (command_mode_ == 0 && state.device_type == NPE), millis())) {
-    ESP_LOGW(TAG, "Command queue full; cannot queue recirculation off");
-    return false;
-  }
+  NavienCommand *target = command_target();
+  if (target == nullptr) return false;
+  target->set_recirculation(false);
   return true;
 }
 
@@ -141,7 +143,7 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::on_water(const WATER_DATA & water, uint8_t src){
-    if (src != PACKET_SRC_STATUS + this->src_) {
+    if (src != PACKET_SRC_STATUS + this->src) {
       return;
     }
 
@@ -169,7 +171,7 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::on_gas(const GAS_DATA & gas, uint8_t src){
-    if (src != PACKET_SRC_STATUS + this->src_) {
+    if (src != PACKET_SRC_STATUS + this->src) {
       return;
     }
 
@@ -202,18 +204,6 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
     }
     NavienDevice::on_gas(gas, src);
     this->gas_received = true;
-    if (this->navien_link_ != nullptr) {
-      // auto: only the original NPE-A/S units (device type NPE) need NaviLink timing;
-      // NPE2 and others keep the legacy behaviour, which is verified on them.
-      const bool navilink = this->command_mode_ == 2 ||
-                            (this->command_mode_ == 0 && this->state.device_type == NPE);
-      if (this->command_mode_sensor != nullptr) {
-        std::string mode = navilink ? "navilink" : "legacy";
-        if (this->command_mode_ == 0) mode += " (auto)";
-        if (!this->command_mode_sensor->has_state() || this->command_mode_sensor->get_state() != mode)
-          this->command_mode_sensor->publish_state(mode);
-      }
-    }
     std::string contVers = std::to_string(gas.controller_version);
     if (contVers.length() < 2){
       contVers.insert(0, 2 - contVers.length(), '0');
@@ -401,8 +391,8 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::loop() {
-    if (navien_link_ && src_ == 0) {
-      navien_link_->receive();
+    if (navien_link && src == 0) {
+      navien_link->receive();
     }
   }
 
@@ -423,13 +413,16 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
       this->is_connected = false;
       this->received_cnt = 0;
       this->updated_cnt = 0;
+      // Don't let an old command reach the unit when it comes back
+      if (this->command != nullptr)
+        this->command->clear();
     }
 
     if (this->conn_status_sensor != nullptr)
       this->conn_status_sensor->publish_state(this->is_connected);
 
-    if (this->other_navilink_installed_sensor != nullptr && this->navien_link_ != nullptr)
-      this->other_navilink_installed_sensor->publish_state(this->navien_link_->is_other_navilink_installed());
+    if (this->other_navilink_installed_sensor != nullptr && this->navien_link != nullptr)
+      this->other_navilink_installed_sensor->publish_state(this->navien_link->is_other_navilink_installed());
 
     // Don't republish old readings as if they were current
     if (!this->is_connected) return;

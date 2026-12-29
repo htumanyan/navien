@@ -1,7 +1,6 @@
 #pragma once
 
-#include <list>
-
+#include "navien_cmd.h"
 #include "navien_link_visitor.h"
 
 namespace esphome {
@@ -152,47 +151,27 @@ typedef struct NAVIEN_STATE {
   DEVICE_RECIRC_MODE recirculation;
   DEVICE_UNITS units;
   bool hotbutton_mode_enabled;  // From GAS packet - true if HotButton mode is configured
-  uint32_t packet_revision;
-  uint32_t water_revision;
-  uint32_t gas_revision;
+  bool packet_received;  // True after the first valid report since boot
   bool water_valid;
   bool gas_valid;
-  bool dhw_water_valid;
-  bool hot_button_active;
 } NAVIEN_STATE;
-
-class NavienLink;
 
 class NavienDevice : public NavienLinkVisitorI {
  public:
-  NavienDevice();
+  NavienDevice() = default;
   NavienDevice(const NavienDevice &) = delete;
   NavienDevice &operator=(const NavienDevice &) = delete;
-  void set_src(uint8_t src) { src_ = src; }
-  void set_link(NavienLink *link) override { link_ = link; }
+  void set_src(uint8_t src) { this->src = src; }
   void on_water(const WATER_DATA &water, uint8_t src) override;
   void on_gas(const GAS_DATA &gas, uint8_t src) override;
   void on_error() override;
 
   bool has_water_data() const { return state.water_valid; }
   bool has_gas_data() const { return state.gas_valid; }
-  bool queue_power(bool on, bool tokened, uint32_t now);
-  bool queue_temperature(float temp, bool space_heating, bool tokened, uint32_t now);
-  bool queue_recirculation(bool on, bool tokened, uint32_t now);
-  bool queue_hot_button();
 
  protected:
   NAVIEN_STATE state = {};
-  uint8_t src_ = 0;
-
- private:
-  NavienLink *link_ = nullptr;
-
-  NavienCmdPower power_command_;
-  NavienCmdTemperature dhw_command_;
-  NavienCmdTemperature heating_command_;
-  NavienCmdRecirculation recirculation_command_;
-  NavienCmdEvent hot_button_;
+  uint8_t src = 0;
 };
 
 }  // namespace navien
