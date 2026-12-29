@@ -31,8 +31,12 @@ Coverage:
 - Captured water/gas packets from `src/checksum.cpp`, with both checksum seeds,
   callback payload/source checks, bad checksums, and NaviLink detection.
 - Every split point in a water frame, including header and checksum splits.
-- Header/body reads that fail before consuming bytes or after consuming one
-  or two bytes, followed by recovery and queued-command transmission.
+- A failed read at every byte position in a water frame, followed by recovery
+  and queued-command transmission.
+- Complete and partial gas frames arriving during a water frame callback.
+- Timeout drains at every incomplete frame length, including clock rollover.
+- The 20 ms quiet interval after failed normal reads and timeout drains,
+  with zero or partial consumption.
 
 Cases can be run separately:
 
@@ -42,13 +46,10 @@ Cases can be run separately:
 ./tests/run.sh --case failures
 ```
 
-To compare with another checkout, use
-`--source /path/to/checkout/esphome/components/navien`. Before the receive
-fix, `lengths` fails on the rejection assertion and `failures` fails on the
-reset/return assertion; `packets` passes. A failing assertion is a regression
-result, not evidence that AddressSanitizer reproduced a device heap crash.
-The mock also asserts read bounds because an overwrite between fields of
-one C++ object may not be caught by AddressSanitizer alone.
+To compare with another checkout that implements the same UART interface,
+use `--source /path/to/checkout/esphome/components/navien`. The mock checks
+that every byte read has data available. The framing tests inspect the
+receive state and UART contents after partial reads, failures and timeouts.
 
 These tests verify the parser and its UART/callback boundary. They do not
 replace an ESPHome firmware build or live RS-485/control validation.

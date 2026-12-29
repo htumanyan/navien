@@ -15,6 +15,14 @@ packages:
   navien: !include navien-wrd-hb.yml
 #  navien_sub: !include navien-sensors-cascade.yml
 
+# Keep RAM available for Wi-Fi, API clients and the live web dashboard.
+# 1024 bytes holds eight maximum-size frames, or about 530 ms at 19200 8N1.
+uart:
+  rx_buffer_size: 1024
+
+logger:
+  esp8266_store_log_strings_in_flash: true
+
 switch:
   - platform: gpio
     id: lblue_status

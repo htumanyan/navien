@@ -84,7 +84,7 @@ struct Replay {
     assert(uart.writes == 0);
     if (kind == Kind::navilink_present) detected = true;
     assert(link.is_other_navilink_installed() == detected);
-    assert((link.state() != INITIAL) == (partial || kind == Kind::stream));
+    assert(link.receiving() == (partial || kind == Kind::stream));
 
     assert(visitor.water_count == (kind == Kind::water_status || kind == Kind::stream));
     verify_fields(spec, visitor);

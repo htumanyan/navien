@@ -19,18 +19,35 @@ of `ff` is also rejected before adding the checksum length in an 8-bit type
 could wrap to zero. The length check uses `size_t` before narrowing to the
 UART interface's 8-bit read length.
 
-On rejection, registered visitors receive a communication error and the
-parser resumes searching for `f7`. It does not wait for the untrusted length
+On rejection, the parser logs the invalid header and resumes searching for
+`f7` without notifying visitors. It does not wait for the untrusted length
 to arrive. Remaining bytes are scanned as potential packet starts; an
 embedded marker can be mistaken for a new header. This is marker-based
 resynchronization, not a guarantee of recovering the immediately next frame
 from arbitrary noise. No queued command is consumed or transmitted for the
 rejected header.
 
-A failed header or body read resets the parser and returns to its caller.
-The next call searches for a fresh marker instead of interpreting bytes
-using a header that may have been partially overwritten or consumed.
-An incomplete packet whose UART read has not started waits for more data.
+After processing a frame, the receiver checks the UART again. It can process
+another frame that arrived during dispatch in the same call. If the next
+header or body is incomplete, it returns to the ESPHome loop without waiting
+for more bytes. Continuous complete frames can extend a single call.
+
+While seeking the marker, the receiver peeks at `f7` and leaves it in the UART for the full
+six-byte header read. It then reads the payload and checksum together.
+For example, `f7 05 50` starts a header for system `05` and source `50`.
+Those three bytes stay in the UART while the receiver waits for the rest.
+
+The receiver allows 100 ms from marker detection for the header and another
+100 ms from the header read for the body. Polling a partial batch does not
+restart the interval. A complete batch is accepted even if polling was delayed.
+If the batch is still incomplete at timeout, the receiver drains the queued
+bytes into the frame buffer, logs the incomplete frame and resumes seeking.
+This can discard a later marker mixed into the incomplete batch.
+
+A failed read resets the parser and reports a communication error. Because
+a failed UART read can consume bytes, every read attempt restarts the 20 ms
+quiet interval for pending replies, including a failed timeout drain.
+Replies require an empty UART while seeking the next marker.
 
 The bound applies to all system types and source addresses. It describes
 this implementation's storage capacity, not a protocol maximum for every

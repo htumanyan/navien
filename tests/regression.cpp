@@ -19,35 +19,29 @@ struct Uart : NavienUartI {
   unsigned reads = 0;
   unsigned writes = 0;
   unsigned fail_on_read = 0;
-  uint8_t consume_on_failure = 0;
   uint8_t last_write[64]{};
   uint8_t last_write_size = 0;
 
   uint32_t get_current_time() override { return navien_test_millis; }
   int available() override { return static_cast<int>(size - offset); }
   uint8_t peek_byte(uint8_t *b) override {
-    if (!available()) return false;
+    assert(available() > 0);
     *b = input[offset];
     return true;
   }
-  uint8_t read_byte(uint8_t *b) override {
-    if (!peek_byte(b)) return false;
-    ++offset;
+  bool read_array(uint8_t *b, uint8_t len) override {
+    assert(len > 0 && len <= 128 - HDR_SIZE && available() >= len);
+    for (unsigned i = 0; i < len; ++i) {
+      if (!read_byte(b + i))
+        return false;
+    }
     return true;
   }
-  bool read_array(uint8_t *b, uint8_t len) override {
-    ++reads;
-    // The parser reads either a six-byte header or at most 122 body/checksum bytes.
-    assert(len <= 128 - HDR_SIZE);
-    assert(available() >= len);
-    if (reads == fail_on_read) {
-      assert(consume_on_failure <= len);
-      memcpy(b, input + offset, consume_on_failure);
-      offset += consume_on_failure;
+  uint8_t read_byte(uint8_t *b) override {
+    assert(available() > 0);
+    if (++reads == fail_on_read)
       return false;
-    }
-    memcpy(b, input + offset, len);
-    offset += len;
+    *b = input[offset++];
     return true;
   }
   void write_array(const uint8_t *b, uint8_t len) override {
@@ -117,7 +111,7 @@ struct Link : NavienLink {
   unsigned checksummed_sends = 0;
   unsigned raw_sends = 0;
   size_t queued() const { return cmd_buffer.size(); }
-  READ_STATE state() const { return recv_state; }
+  bool receiving() const { return recv_state_ == ReceiveState::RECEIVING_PACKET; }
   void send(uint8_t *buffer, uint8_t len) override {
     ++checksummed_sends;
     NavienBus::send(buffer, len);
@@ -134,21 +128,29 @@ struct Link : NavienLink {
 };
 
 struct Bus : NavienBus, NavienBusVisitorI {
+  uint32_t last_rx() const { return last_rx_ms_; }
   explicit Bus(NavienUartI *uart) : NavienBus(uart, this) {}
   unsigned frames = 0;
   unsigned errors = 0;
   unsigned junk = 0;
   uint8_t last_frame[128]{};
   size_t last_frame_size = 0;
-  READ_STATE state() const { return recv_state; }
+  bool receiving() const { return recv_state_ == ReceiveState::RECEIVING_PACKET; }
   void on_packet() override {
     last_frame_size = HDR_SIZE + recv_buffer.hdr.len + 1;
     memcpy(last_frame, recv_buffer.raw_data, last_frame_size);
     ++frames;
   }
   void on_error() override { ++errors; }
-  void on_cmd() override {}
-  void log_raw_(const char *, const uint8_t *, size_t) override {}
+  unsigned commands = 0;
+  void on_cmd() override { ++commands; }
+  size_t incomplete_size = 0;
+  void log_raw_(const char *what, const uint8_t *data, size_t len) override {
+    if (strcmp(what, "RX (incomplete)") == 0) {
+      incomplete_size = len;
+      memcpy(last_frame, data, len);
+    }
+  }
   unsigned junk_bytes = 0;
   void log_junk_(const uint8_t *data, size_t len) override {
     junk_bytes += len;
@@ -167,15 +169,105 @@ static void test_bus_framing() {
   uart.append(noise, sizeof(noise));
   uart.append(WATER_FRAME, HDR_SIZE + 1);
   bus.receive();
-  assert(bus.junk_bytes == sizeof(noise) && bus.frames == 0 && bus.state() == HEADER_PARSED);
+  assert(bus.junk_bytes == sizeof(noise) && bus.frames == 0 && bus.receiving() && uart.available() == 1);
   uart.append(WATER_FRAME + HDR_SIZE + 1, sizeof(WATER_FRAME) - HDR_SIZE - 1);
   uart.header(122);
   uart.append(GAS_FRAME, sizeof(GAS_FRAME));
   bus.receive();
-  assert(bus.frames == 2 && bus.errors == 0 && bus.state() == INITIAL);
+  assert(bus.frames == 2 && bus.errors == 0 && !bus.receiving());
   assert(bus.last_frame_size == sizeof(GAS_FRAME));
   assert(memcmp(bus.last_frame, GAS_FRAME, sizeof(GAS_FRAME)) == 0);
   assert(uart.available() == 0 && uart.writes == 0);
+}
+
+static void test_arrival_during_dispatch() {
+  struct InjectingBus : Bus {
+    using Bus::Bus;
+    size_t next_size = 0;
+    void on_packet() override {
+      Bus::on_packet();
+      if (frames == 1)
+        static_cast<Uart *>(uart)->append(GAS_FRAME, next_size);
+    }
+  };
+
+  for (size_t size = 1; size <= sizeof(GAS_FRAME); ++size) {
+    Uart uart;
+    InjectingBus bus(&uart);
+    bus.next_size = size;
+    uart.append(WATER_FRAME, sizeof(WATER_FRAME));
+    bus.receive();
+    if (size < sizeof(GAS_FRAME)) {
+      assert(bus.frames == 1 && bus.receiving());
+      uart.append(GAS_FRAME + size, sizeof(GAS_FRAME) - size);
+      bus.receive();
+    }
+    assert(bus.frames == 2 && !bus.receiving() && uart.available() == 0);
+    assert(memcmp(bus.last_frame, GAS_FRAME, sizeof(GAS_FRAME)) == 0);
+  }
+}
+
+static void test_receive_activity() {
+  for (size_t prefix = 1; prefix < sizeof(WATER_FRAME); ++prefix) {
+    Uart uart;
+    Bus bus(&uart);
+    navien_test_millis = 0xfffffff0U;
+    uart.append(WATER_FRAME, prefix);
+    bus.receive();
+    const size_t consumed = prefix < HDR_SIZE ? 0 : HDR_SIZE;
+    assert(uart.offset == consumed && bus.last_rx() == navien_test_millis);
+    navien_test_millis += 99;
+    bus.receive();
+    assert(bus.receiving() && bus.last_rx() == 0xfffffff0U);
+    ++navien_test_millis;
+    bus.receive();
+    assert(!bus.receiving() && bus.frames == 0 && uart.available() == 0);
+    assert(bus.incomplete_size == prefix && memcmp(bus.last_frame, WATER_FRAME, prefix) == 0);
+    uart.append(GAS_FRAME, sizeof(GAS_FRAME));
+    bus.receive();
+    assert(bus.frames == 1 && bus.last_frame_size == sizeof(GAS_FRAME));
+  }
+
+  Uart uart;
+  Bus bus(&uart);
+  for (size_t i = 0; i < sizeof(WATER_FRAME); ++i) {
+    navien_test_millis += 2;
+    uart.append(WATER_FRAME + i, 1);
+    bus.receive();
+    if (i == 0 || i + 1 == HDR_SIZE || i + 1 == sizeof(WATER_FRAME))
+      assert(bus.last_rx() == navien_test_millis);
+  }
+  assert(bus.frames == 1 && memcmp(bus.last_frame, WATER_FRAME, sizeof(WATER_FRAME)) == 0);
+  assert(uart.reads == sizeof(WATER_FRAME));
+
+  // Both a normal read and a timeout drain must restart the quiet interval,
+  // even when the failing read consumed nothing.
+  for (unsigned timeout = 0; timeout <= 1; ++timeout) {
+    for (unsigned consumed = 0; consumed <= 1; ++consumed) {
+      Uart input;
+      Bus receiver(&input);
+      input.append(WATER_FRAME, sizeof(WATER_FRAME));
+      input.append(WATER_FRAME, HDR_SIZE + 2);
+      receiver.receive();
+      assert(receiver.receiving() && input.available() == 2);
+      navien_test_millis += timeout ? 100 : 30;
+      if (!timeout)
+        input.append(WATER_FRAME + HDR_SIZE + 2, sizeof(WATER_FRAME) - HDR_SIZE - 2);
+      input.fail_on_read = input.reads + consumed + 1;
+      receiver.receive();
+      assert(receiver.errors == 1 && !receiver.receiving());
+      assert(receiver.last_rx() == navien_test_millis && receiver.frames == 1);
+      assert(input.offset == sizeof(WATER_FRAME) + HDR_SIZE + consumed);
+      // Simulate the driver dropping the unread bytes after the error.
+      input.offset = input.size;
+      navien_test_millis += 19;
+      receiver.receive();
+      assert(receiver.commands == 0);
+      ++navien_test_millis;
+      receiver.receive();
+      assert(receiver.commands == 1);
+    }
+  }
 }
 
 static void test_lengths() {
@@ -193,22 +285,22 @@ static void test_lengths() {
       link.receive();
       if (length <= 121) {
         if (!buffered) {
-          assert(link.state() == HEADER_PARSED && uart.writes == 0 &&
+          assert(link.receiving() && uart.available() == 0 && uart.writes == 0 &&
                  first.errors == 0 && second.errors == 0);
           uart.append(body, length + 1);
           link.receive();
         }
         assert(first.errors == 1 && second.errors == 1);
-        assert(link.state() == INITIAL && uart.available() == 0);
+        assert(!link.receiving() && uart.available() == 0);
         assert(link.queued() == 1);
         if (uart.writes == 1) assert_turn_on(uart);
       } else {
-        assert(link.state() == INITIAL && uart.available() == 0);
+        assert(!link.receiving() && uart.available() == 0);
         assert(link.queued() == 1);
         assert(first.errors == 0 && second.errors == 0);
         uart.append(WATER_FRAME, sizeof(WATER_FRAME));
         link.receive();
-        assert(link.state() == INITIAL && link.queued() == 1);
+        assert(!link.receiving() && link.queued() == 1);
       }
     }
   }
@@ -276,35 +368,32 @@ static void test_packets() {
     fragmented.append(WATER_FRAME + split, sizeof(WATER_FRAME) - split);
     parser.receive();
     assert(observer.water_count == 1 && observer.errors == 0);
-    assert(parser.state() == INITIAL && parser.queued() == 1);
+    assert(!parser.receiving() && parser.queued() == 1);
   }
 }
 
 static void test_failures() {
-  for (unsigned failed_read = 1; failed_read <= 2; ++failed_read) {
-    for (unsigned consumed = 0; consumed <= 2; ++consumed) {
-      Uart uart;
-      Link link(&uart);
-      Visitor visitor;
-      link.add_visitor(&visitor);
-      link.send_turn_on_cmd();
-      uart.append(WATER_FRAME, sizeof(WATER_FRAME));
-      uart.fail_on_read = failed_read;
-      uart.consume_on_failure = consumed;
-      link.receive();
-      assert(link.state() == INITIAL && link.queued() == 1 && uart.writes == 0);
-      assert(visitor.errors == 1 && visitor.water_count == 0 && uart.reads == failed_read);
-      // Discard the remaining partial frame and recover on the next marker.
-      // With zero bytes consumed by a failed header read, the intact original is retried.
-      const unsigned recovered = (failed_read == 1 && consumed == 0) ? 2 : 1;
-      uart.append(WATER_FRAME, sizeof(WATER_FRAME));
-      link.receive();
-      assert(visitor.water_count == recovered && visitor.errors == 1);
-      navien_test_millis += 20;
-      link.receive();
-      assert(uart.writes == 1 && link.queued() == 1);
-      assert(link.state() == INITIAL && uart.available() == 0);
-    }
+  for (unsigned failed_read = 1; failed_read <= sizeof(WATER_FRAME); ++failed_read) {
+    Uart uart;
+    Link link(&uart);
+    Visitor visitor;
+    link.add_visitor(&visitor);
+    link.send_turn_on_cmd();
+    uart.append(WATER_FRAME, sizeof(WATER_FRAME));
+    uart.fail_on_read = failed_read;
+    link.receive();
+    assert(!link.receiving() && link.queued() == 1 && uart.writes == 0);
+    assert(visitor.errors == 1 && visitor.water_count == 0 && uart.reads == failed_read);
+    // Discard the remaining partial frame and recover on the next marker.
+    // If the marker read failed, the intact original is retried.
+    const unsigned recovered = (failed_read == 1) ? 2 : 1;
+    uart.append(WATER_FRAME, sizeof(WATER_FRAME));
+    link.receive();
+    assert(visitor.water_count == recovered && visitor.errors == 1);
+    navien_test_millis += 20;
+    link.receive();
+    assert(uart.writes == 1 && link.queued() == 1);
+    assert(!link.receiving() && uart.available() == 0);
   }
 }
 
@@ -315,6 +404,10 @@ static void test_quiet_bus() {
   uart.append(WATER_FRAME, sizeof(WATER_FRAME));
   link.NavienLink::receive();
   assert(uart.writes == 0 && link.queued() == 1);
+  navien_test_millis += 19;
+  const uint8_t noise = 0x01;
+  uart.append(&noise, 1);
+  link.NavienLink::receive();
   navien_test_millis += 19;
   link.NavienLink::receive();
   assert(uart.writes == 0 && link.queued() == 1);
@@ -1015,7 +1108,7 @@ static bool test_corpus(const char *path) {
     assert(!visitor.water_count && !visitor.gas_count && !visitor.errors && !uart.writes);
     uart.append(frame + split, length - split);
     link.receive();
-    assert(link.state() == INITIAL && !uart.available());
+    assert(!link.receiving() && !uart.available());
     assert(!uart.writes);
     if (!water && !gas) {
       assert(frame[2] == 0x50 && Link::checksum(frame, length - 1, 0x4b) == frame[length - 1]);
@@ -1041,7 +1134,7 @@ static bool test_corpus(const char *path) {
       uart.append(frame, length);
       link.receive();
       assert(visitor.water_count == water && visitor.gas_count == gas && visitor.errors == 1);
-      assert(link.state() == INITIAL && !uart.available());
+      assert(!link.receiving() && !uart.available());
     }
   }
   assert(!ferror(file) && count == 3282);
@@ -1103,6 +1196,8 @@ int main(int argc, char **argv) {
   if (all || strcmp(test, "lengths") == 0) test_lengths();
   if (all || strcmp(test, "packets") == 0) {
     test_bus_framing();
+    test_arrival_during_dispatch();
+    test_receive_activity();
     test_packets();
     test_quiet_bus();
     test_state_visitor();

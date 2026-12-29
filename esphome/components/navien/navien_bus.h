@@ -8,12 +8,6 @@
 namespace esphome {
 namespace navien {
 
-typedef enum {
-  INITIAL,
-  MARKER_FOUND,
-  HEADER_PARSED
-} READ_STATE;
-
 /**
  * UART connectivity interface that abstracts away the details of UART
  * implementation, allowing the Navien bus reader to work across platforms.
@@ -85,7 +79,10 @@ class NavienBus : public NavienBusI {
 
  protected:
   NavienBus(NavienUartI *uart, NavienBusVisitorI *visitor) : uart(uart), visitor_(visitor) {}
+  enum class ReceiveState : uint8_t { SEEKING_MARKER, RECEIVING_PACKET };
   bool seek_to_marker();
+  bool read_bytes_with_timeout(uint8_t expected);
+  void handle_idle();
   virtual void log_junk_(const uint8_t *data, size_t len);
   virtual void log_raw_(const char *what, const uint8_t *data, size_t len);
 
@@ -104,8 +101,9 @@ class NavienBus : public NavienBusI {
   static constexpr uint8_t TX_BUFFER_SIZE = 64;
   NavienUartI *uart;
   NavienBusVisitorI *visitor_;
-  READ_STATE recv_state = INITIAL;
+  ReceiveState recv_state_ = ReceiveState::SEEKING_MARKER;
   NAVIEN_PACKET recv_buffer;
+  uint8_t recv_size_ = 0;
   uint32_t last_rx_ms_ = 0;
   bool raw_capture_ = false;
   bool reply_pending_ = false;

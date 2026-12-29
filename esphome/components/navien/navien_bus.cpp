@@ -82,29 +82,90 @@ void NavienBus::process_packet() {
   }
 }
 
+void NavienBus::handle_idle() {
+  if (!reply_pending_)
+    return;
+
+  const uint32_t idle_ms = uart->get_current_time() - last_rx_ms_;
+  if (idle_ms >= TX_QUIET_MS) {
+    reply_pending_ = false;
+    if (visitor_ != nullptr)
+      visitor_->on_cmd();
+  }
+}
+
 bool NavienBus::seek_to_marker() {
-  if (uart == nullptr) return false;
-
-  uint8_t byte;
-  uint8_t junk[32];
-  uint8_t junk_len = 0;
   int available = uart->available();
-  for (int i = 0; i < available; i++) {
-    uart->peek_byte(&byte);
-    if (byte == PACKET_MARKER) {
-      if (junk_len) this->log_junk_(junk, junk_len);
-      return true;
-    }
-
-    uart->read_byte(&byte);
-    if (junk_len < sizeof(junk))
-      junk[junk_len++] = byte;
+  if (available < 0)
+    return false;
+  if (available == 0) {
+    handle_idle();
+    return false;
   }
 
-  if (junk_len)
-    this->log_junk_(junk, junk_len);
+  uint8_t junk[32];
+  uint8_t junk_len = 0;
+  bool found = false;
+  uint8_t byte;
+  do {
+    if (!uart->peek_byte(&byte))
+      break;
+    if (byte == PACKET_MARKER) {
+      found = true;
+      break;
+    }
+    if (!uart->read_byte(&byte))
+      break;
 
-  return false;
+    if (junk_len < sizeof(junk))
+      junk[junk_len++] = byte;
+  } while (--available > 0);
+
+  last_rx_ms_ = uart->get_current_time();
+  if (!found && available > 0) {
+    ESP_LOGW(TAG, "Failed to read UART while seeking marker");
+    if (visitor_ != nullptr)
+      visitor_->on_error();
+  }
+  if (junk_len)
+    log_junk_(junk, junk_len);
+  return found;
+}
+
+bool NavienBus::read_bytes_with_timeout(uint8_t expected) {
+  const int available = uart->available();
+  if (available < 0)
+    return false;
+
+  const bool incomplete = available < expected;
+  if (incomplete && uart->get_current_time() - last_rx_ms_ < FRAME_TIMEOUT_MS)
+    return false;
+
+  // On timeout, consume the partial header or body for the raw log.
+  const uint8_t count = incomplete ? available : expected;
+  if (count > 0) {
+    const bool success = uart->read_array(recv_buffer.raw_data + recv_size_, count);
+    // A failed read may consume bytes, so restart the quiet interval either way.
+    last_rx_ms_ = uart->get_current_time();
+    if (!success) {
+      ESP_LOGW(TAG, "Failed to read %u bytes", (unsigned) count);
+      recv_state_ = ReceiveState::SEEKING_MARKER;
+      if (visitor_ != nullptr)
+        visitor_->on_error();
+      return false;
+    }
+
+    recv_size_ += count;
+  }
+
+  if (incomplete) {
+    ESP_LOGD(TAG, "Packet reception timed out");
+    log_raw_("RX (incomplete)", recv_buffer.raw_data, recv_size_);
+    recv_state_ = ReceiveState::SEEKING_MARKER;
+    return false;
+  }
+
+  return true;
 }
 
 void NavienBus::receive() {
@@ -113,83 +174,41 @@ void NavienBus::receive() {
     return;
   }
 
-  int available = uart->available();
-  if (!available) {
-    if (this->recv_state != INITIAL &&
-      this->uart->get_current_time() - this->last_rx_ms_ >= FRAME_TIMEOUT_MS) {
-      ESP_LOGD(TAG, "Dropping incomplete frame after %u ms of silence", (unsigned) FRAME_TIMEOUT_MS);
-      if (this->recv_state == HEADER_PARSED)
-        this->log_raw_("RX (incomplete, header only)", this->recv_buffer.raw_data, HDR_SIZE);
-      this->recv_state = INITIAL;
-    }
-    if (this->recv_state == INITIAL && this->reply_pending_ &&
-      this->uart->get_current_time() - this->last_rx_ms_ >= TX_QUIET_MS) {
-      this->reply_pending_ = false;
-      if (this->visitor_ != nullptr)
-        this->visitor_->on_cmd();
-    }
-    return;
-  }
-
-  this->last_rx_ms_ = this->uart->get_current_time();
-  ESP_LOGV(TAG, "%d bytes available", available);
-
-  while (available) {
-    switch (this->recv_state) {
-      case INITIAL:
-        if (this->seek_to_marker()) {
-          this->recv_state = MARKER_FOUND;
-          ESP_LOGV(TAG, "Marker Found");
-          break;
-        }
-        return;
-      case MARKER_FOUND:
-        available = uart->available();
-        if (available < HDR_SIZE) {
-          ESP_LOGV(TAG, "Only %d bytes available - less than header size", available);
+  do {
+    switch (recv_state_) {
+      case ReceiveState::SEEKING_MARKER:
+        if (!seek_to_marker())
           return;
-        }
-        if (!uart->read_array(this->recv_buffer.raw_data, HDR_SIZE)) {
-          ESP_LOGW(TAG, "Failed to read header");
-          this->recv_state = INITIAL;
-          if (this->visitor_ != nullptr)
-            this->visitor_->on_error();
-          return;
-        }
-        this->recv_state = HEADER_PARSED;
-        ESP_LOGV(TAG, "Parsed header. %d bytes of body left", this->recv_buffer.hdr.len);
+
+        recv_size_ = 0;
+        recv_state_ = ReceiveState::RECEIVING_PACKET;
         // fall through
-      case HEADER_PARSED: {
-        available = uart->available();
-        if (this->recv_buffer.hdr.len >= sizeof(this->recv_buffer.raw_data) - HDR_SIZE) {
-          this->log_raw_("RX (bad length, header only)", this->recv_buffer.raw_data, HDR_SIZE);
-          ESP_LOGW(TAG, "Rejecting oversized packet payload: %u bytes",
-                   static_cast<unsigned>(this->recv_buffer.hdr.len));
-          this->recv_state = INITIAL;
-          available = uart->available();
-          break;
+
+      case ReceiveState::RECEIVING_PACKET: {
+        // Read and validate the header before using its payload length.
+        if (recv_size_ < HDR_SIZE) {
+          if (!read_bytes_with_timeout(HDR_SIZE))
+            return;
+
+          if (recv_buffer.hdr.len >= sizeof(recv_buffer.raw_data) - HDR_SIZE) {
+            ESP_LOGW(TAG, "Rejecting oversized packet payload: %u bytes", (unsigned) recv_buffer.hdr.len);
+            log_raw_("RX (bad length, header only)", recv_buffer.raw_data, HDR_SIZE);
+            recv_state_ = ReceiveState::SEEKING_MARKER;
+            break;
+          }
         }
-        const uint8_t body_length = this->recv_buffer.hdr.len + 1;
-        if (available < body_length) {
-          ESP_LOGV(TAG, "Only %d data bytes available - less than len", available);
+
+        // Read the payload and checksum together.
+        if (!read_bytes_with_timeout(recv_buffer.hdr.len + 1))
           return;
-        }
-        if (!uart->read_array(this->recv_buffer.raw_data + HDR_SIZE, body_length)) {
-          ESP_LOGW(TAG, "Failed to read %d bytes", body_length);
-          this->recv_state = INITIAL;
-          if (this->visitor_ != nullptr)
-            this->visitor_->on_error();
-          return;
-        }
-        ESP_LOGV(TAG, "Got Packet => %d bytes", body_length + HDR_SIZE);
-        this->log_raw_("RX", this->recv_buffer.raw_data, HDR_SIZE + body_length);
-        this->process_packet();
-        available = uart->available();
-        this->recv_state = INITIAL;
+
+        log_raw_("RX", recv_buffer.raw_data, recv_size_);
+        process_packet();
+        recv_state_ = ReceiveState::SEEKING_MARKER;
         break;
       }
     }
-  }
+  } while (uart->available() > 0);
 }
 
 void NavienBus::send(uint8_t *data, uint8_t len) {
