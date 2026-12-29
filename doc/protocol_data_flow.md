@@ -82,32 +82,28 @@ after that change; a water report from the previous type cannot confirm it.
 
 ## Connection Activity
 
-Each state visitor tracks its own source. A valid water or gas report from
-`0x50 + src_` marks that visitor connected and refreshes its activity time;
-other sources and malformed packets do not. At every visitor poll, including
-when no packets arrive, 5 seconds of silence marks that source disconnected.
-Elapsed time uses unsigned 32-bit subtraction, including across clock rollover.
-The link processes all currently buffered frames before polling visitors, so a
-matching report already in the buffer refreshes activity before a timeout check.
+Each `Navien` instance tracks its own source. Every valid water or gas report
+from `0x50 + src_` increments `received_cnt`; other sources and malformed
+packets do not. `Navien::update()` compares it with `updated_cnt`, the count at
+the previous update. If it grew, the source is connected. If not, the source is
+marked disconnected and both counters are reset.
 
-The visitor receives a platform-neutral `uint32_t (*)()` millisecond clock via
-`set_clock()`. The link installs its `millis()` adapter when registering a
-visitor; standalone consumers must supply their own clock. Without a clock,
-reports still mark the visitor connected, but silence cannot be timed out and
-`get_command()` does not return commands. An incomplete frame may defer the
-link's connection checks for up to the frame timeout while it is being received.
-The connection sensor reports the visitor's state on its normal update interval.
-Only fresh report types are published, and previously published values are not
-replaced with fabricated zero or false readings after an error or timeout.
-The last published entity values can therefore remain visible until fresh
-reports arrive; the connection sensor indicates whether the source is active.
+Detection therefore depends on `update_interval`: with the default 5 seconds, a
+silent source is reported disconnected after about 5-10 seconds, and a returning
+source is reported connected at the next update. An interval shorter than the
+normal gap between reports (up to 3.3 seconds in a two-unit 240A2 capture) can
+report false disconnects. A communication error also clears `is_connected` until
+the next update.
 
-On a connected-to-disconnected transition, the visitor invalidates report
-freshness and discards queued and active commands, including pending replacement
-targets and any pending release. An interrupted press or tokenized command is
-not resumed after reconnection; its effect on the unit is unknown. The initial
-never-connected state and a transient communication error do not flush the
-queue; commands queued while disconnected remain pending for reconnection.
+While a source is disconnected, `update()` publishes only the connection and
+NaviLink-detection sensors. Previously published values remain visible in Home
+Assistant and are not replaced with fabricated zero or false readings. With
+`real_time` enabled, readings resume with the first valid report.
+
+Disconnecting does not clear the command queue. Commands are rejected until the
+first valid report since boot, but are accepted during a later outage. A command
+that is still pending when a source goes silent can be transmitted when it
+returns.
 
 ## Command Attempts
 

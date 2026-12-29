@@ -174,7 +174,6 @@ class NavienDevice : public NavienLinkVisitorI {
   void on_gas(const GAS_DATA &gas, uint8_t src) override;
   void on_error() override;
 
-  bool is_connected() const { return connected_; }
   bool has_water_data() const { return state.water_valid; }
   bool has_gas_data() const { return state.gas_valid; }
   bool queue_power(bool on, bool tokened, uint32_t now);
@@ -187,9 +186,6 @@ class NavienDevice : public NavienLinkVisitorI {
   uint8_t src_ = 0;
 
  private:
-  static constexpr uint32_t CONNECTION_PACKET_BUDGET = 300;
-  uint32_t last_activity_packet_ = 0;
-  bool connected_ = false;
   NavienLink *link_ = nullptr;
 
   NavienCmdPower power_command_;
@@ -197,8 +193,6 @@ class NavienDevice : public NavienLinkVisitorI {
   NavienCmdTemperature heating_command_;
   NavienCmdRecirculation recirculation_command_;
   NavienCmdEvent hot_button_;
-  void note_activity();
-  void disconnect();
 };
 
 }  // namespace navien

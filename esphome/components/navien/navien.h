@@ -201,6 +201,9 @@ inline const char *navien_log_name(const EntityBase *entity) {
   class Navien : public PollingComponent, public NavienBase {
   public:
     Navien() {
+      updated_cnt = 0;
+      received_cnt = 0;
+      is_connected = false;
       navien_link_ = nullptr;
     }
 
@@ -214,7 +217,7 @@ inline const char *navien_log_name(const EntityBase *entity) {
     // unit's reported SH setpoint (deg C). has_data() is false until the
     // first status packet, when every value is still its zero default.
     float get_sh_set_temp_c() const { return state.gas.sh_set_temp; }
-    bool has_data() const { return is_connected() && has_gas_data(); }
+    bool has_data() const { return is_connected && has_gas_data(); }
 
     DEVICE_TYPE get_device_type() const { return state.device_type; }
     bool is_space_heating_device() const { return has_space_heating(state.device_type); }
@@ -283,6 +286,22 @@ inline const char *navien_log_name(const EntityBase *entity) {
     virtual void on_water(const WATER_DATA & water, uint8_t src);
     virtual void on_gas(const GAS_DATA & gas, uint8_t src);
     virtual void on_error();
+
+  protected:
+    /**
+     * These two variables keep track of how many packets we have received
+     * from Navien and how many of them the last update to HA covered. The
+     * former should be > the latter if we keep receiving statuses from Navien
+     * since the last update to HA, which means we are connected.
+     */
+    // How many packets were received
+    uint32_t received_cnt;
+
+    // How many packets were updated
+    uint32_t updated_cnt;
+
+    // true if connected to Navien, otherwise false.
+    bool is_connected;
 
   public:
     bool is_hotbutton_mode_enabled() const { return state.hotbutton_mode_enabled; }

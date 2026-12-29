@@ -159,6 +159,10 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
              water.error_code_lo,
              water.error_level);
 
+    // Update the counter that will be used in assessment
+    // of whether we're connected to navien or not
+    this->received_cnt++;
+
     NavienDevice::on_water(water, src);
     if (this->is_rt)
       this->update_water_sensors();
@@ -185,6 +189,10 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
        gas.current_gas_lo,
        gas.heat_capacity
     );
+
+    // Update the counter that will be used in assessment
+    // of whether we're connected to navien or not
+    this->received_cnt++;
 
     const DEVICE_TYPE device_type = static_cast<DEVICE_TYPE>(gas.device_type);
     if (!this->gas_received || device_type != this->state.device_type) {
@@ -225,6 +233,7 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   void Navien::on_error(){
     NavienDevice::on_error();
     this->gas_received = false;
+    this->is_connected = false;
   }
 
   float Navien::dhw_set_temp_c() const {
@@ -243,7 +252,7 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::update_water_sensors(){
-    if (!is_connected() || !has_water_data()) return;
+    if (!has_water_data()) return;
     if (this->water_flow_sensor != nullptr)
       this->water_flow_sensor->publish_state(this->state.water.flow_lpm);
 
@@ -332,7 +341,7 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::update_gas_sensors(){
-    if (!is_connected() || !has_gas_data()) return;
+    if (!has_gas_data()) return;
     if (this->dhw_set_temp_sensor != nullptr)
       this->dhw_set_temp_sensor->publish_state(this->state.gas.dhw_set_temp);
 
@@ -398,11 +407,32 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::update() {
+    ESP_LOGV(TAG, "Conn Status: received: %u, updated: %u", (unsigned) this->received_cnt, (unsigned) this->updated_cnt);
+
+    // here we track how many packets were received
+    // since the last update
+    // if Navien is connected and we receive packets, the
+    // received packet count should be greater than the last time
+    // we did an update. If it is not it means we no longer receive packets
+    // and therefore should change our status to disconnected
+    if (this->received_cnt > this->updated_cnt){
+      this->updated_cnt = this->received_cnt;
+      this->is_connected = true;
+    }else{
+      // We've been disconnected. Reset counters
+      this->is_connected = false;
+      this->received_cnt = 0;
+      this->updated_cnt = 0;
+    }
+
     if (this->conn_status_sensor != nullptr)
-      this->conn_status_sensor->publish_state(this->is_connected());
+      this->conn_status_sensor->publish_state(this->is_connected);
 
     if (this->other_navilink_installed_sensor != nullptr && this->navien_link_ != nullptr)
       this->other_navilink_installed_sensor->publish_state(this->navien_link_->is_other_navilink_installed());
+
+    // Don't republish old readings as if they were current
+    if (!this->is_connected) return;
 
     update_water_sensors();
     update_gas_sensors();
