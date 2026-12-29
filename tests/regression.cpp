@@ -551,6 +551,24 @@ static void test_packet_only_on_write() {
   assert(invalid.packets == 4 && invalid.attempts == 1 && invalid_uart.writes == 1);
 }
 
+static void test_presence_packets() {
+  const uint8_t types[] = {SYS_TYPE_NPE, SYS_TYPE_NHB_H, SYS_TYPE_NCB_H, 0x07};
+  for (const uint8_t type : types) {
+    Uart uart;
+    Link link(&uart);
+    link.set_command_sys_type(type);
+    link.send_slot();
+
+    const uint8_t expected_type = type == SYS_TYPE_NHB_H ? 0x04 : 0x05;
+    uint8_t expected[] = {0xF7, expected_type, 0x0F, 0x50, 0x10, 0x03, 0x4A, 0x00, 0x01, 0};
+    expected[9] = Link::checksum(expected, 9, CHECKSUM_SEED_62);
+    assert(uart.writes == 1 && uart.last_write_size == sizeof(expected));
+    assert(memcmp(uart.last_write, expected, sizeof(expected)) == 0);
+    assert(link.raw_sends == 1);
+    assert(link.checksummed_sends == 0);
+  }
+}
+
 static void test_command_sys_type_is_applied_before_write() {
   Uart uart;
   Link link(&uart);
@@ -1202,6 +1220,7 @@ int main(int argc, char **argv) {
     test_quiet_bus();
     test_state_visitor();
     test_packet_only_on_write();
+    test_presence_packets();
     test_command_sys_type_is_applied_before_write();
     test_reports_and_timeouts();
     test_temperature_confirmation();

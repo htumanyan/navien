@@ -326,13 +326,14 @@ void NavienCmdSendOnly::send(const uint8_t *packet, uint8_t target, uint8_t atte
 }
 
 bool NavienCmdPresence::send(NavienBusI &bus, uint8_t sys_type) {
-  if (sys_type == NAVILINK_PRESENT[offsetof(HEADER, sys_type)]) {
+  if (sys_type == SYS_TYPE_NHB_H) {
+    // NHB-H uses system type 0x04, so its precomputed presence frame has a different checksum.
+    // https://github.com/htumanyan/navien/pull/91
+    bus.send_raw(NAVILINK_PRESENT_NHB_H, sizeof(NAVILINK_PRESENT_NHB_H));
+  } else {
+    // Use the standard NaviLink presence frame (0x05) for all other system types.
     bus.send_raw(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
-    return true;
   }
-  memcpy(packet_, NAVILINK_PRESENT, sizeof(packet_));
-  packet_[offsetof(HEADER, sys_type)] = sys_type;
-  bus.send(packet_, sizeof(packet_));
   return true;
 }
 

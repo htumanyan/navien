@@ -179,8 +179,14 @@ void NavienLink::on_cmd() {
       return;
   }
 
+  /// Prevents collision with another NaviLink device on the bus.
+  /// If we see a NAVILINK_PRESENT packet from another device, we skip
+  /// sending our own presence packets.
   if (this->other_navilink_installed)
     return;
+
+  /// Since there is no other NaviLink device on the bus,
+  /// we should send our presence command to ensure the unit knows we're here.
   this->presence_command_.send(bus, this->command_sys_type());
 }
 

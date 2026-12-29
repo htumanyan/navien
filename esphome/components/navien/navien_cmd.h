@@ -134,12 +134,9 @@ class NavienCmdEvent : public NavienCmdI {
 
 class NavienCmdPresence : public NavienCmdI {
  public:
-  /** Send one NaviLink-present frame, using the raw path when its template applies. */
+  /** Send the precomputed NHB-H presence frame for 0x04 and the NPE frame otherwise. */
   bool send(NavienBusI &bus, uint8_t sys_type) override;
   bool is_complete() override { return false; }
-
- private:
-  uint8_t packet_[sizeof(NAVILINK_PRESENT)] = {};
 };
 
 }  // namespace navien

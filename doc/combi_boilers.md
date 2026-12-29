@@ -45,8 +45,10 @@ Rule used by `NavienLink::command_sys_type()`:
 | `0x06` | `0x05` | Verified (NCB-H, PR #81; NFC-250: DHW + SH setpoint, power) |
 | anything else | the same value | Verified for `0x04` (NHB-H); assumed for models not captured yet |
 
-The checksum covers byte 1, so it is recomputed (seed `0x62`). For example,
-`NAVILINK_PRESENT`:
+The checksum covers byte 1 (seed `0x62`). For `NAVILINK_PRESENT` only,
+the controller sends the precomputed NHB-H frame when the selected command
+system type is `0x04`. All other values, including explicit overrides, use
+the precomputed NPE frame (`0x05`).
 
 ```
 F7 05 0F 50 10 03 4A 00 01 55   (0x05 framing)
