@@ -52,6 +52,11 @@ cat > "$build_dir/esphome/core/helpers.h" <<'EOF'
 EOF
 cat > "$build_dir/esphome/core/log.h" <<'EOF'
 #pragma once
+#include <cstdint>
+namespace esphome {
+inline uint32_t test_now;
+inline uint32_t millis() { return test_now; }
+}
 #define ESP_LOGE(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGD(...) ((void)0)

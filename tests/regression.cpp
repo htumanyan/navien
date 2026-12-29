@@ -1,3 +1,4 @@
+#include "esphome/core/log.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -86,6 +87,7 @@ struct Visitor : NavienLinkVisitorI {
 
 struct Link : NavienLink {
   using NavienLink::NavienLink;
+  using NavienLink::checksum;
   size_t queued() const { return cmd_buffer.size(); }
   READ_STATE state() const { return recv_state; }
 };
@@ -122,12 +124,12 @@ static void test_lengths() {
       } else {
         assert(link.state() == INITIAL && uart.available() == 0);
         assert(link.queued() == 2 && uart.writes == 0 && uart.reads == 1);
-        assert(first.errors == 1 && second.errors == 1);
+        assert(first.errors == 0 && second.errors == 0);
         uart.append(WATER_FRAME, sizeof(WATER_FRAME));
         link.receive();
         assert(link.state() == INITIAL && link.queued() == 1 && uart.writes == 1);
         assert(first.water_count == 1 && second.water_count == 1);
-        assert(first.errors == 1 && second.errors == 1);
+        assert(first.errors == 0 && second.errors == 0);
         assert_turn_on(uart);
       }
     }
@@ -145,11 +147,32 @@ static void test_lengths() {
   uart.append(noise, sizeof(noise));
   uart.append(WATER_FRAME, sizeof(WATER_FRAME));
   link.receive();
-  assert(visitor.errors == 2 && visitor.water_count == 1);
+  assert(visitor.errors == 0 && visitor.water_count == 1);
   assert(link.queued() == 1 && uart.writes == 1 && uart.available() == 0);
 }
 
+static void test_short_status() {
+  Uart uart;
+  Link link(&uart);
+  Visitor visitor;
+  link.add_visitor(&visitor);
+  for (auto dst : {PACKET_DST_WATER, PACKET_DST_GAS}) {
+    uint8_t frame[64] = {0xF7, 5, 0x50, dst, 0x90, 0};
+    const unsigned minimum = dst == PACKET_DST_WATER ? 34 : 36;
+    for (unsigned length = 0; length <= minimum; ++length) {
+      uart.size = uart.offset = 0;
+      frame[5] = length;
+      frame[HDR_SIZE + length] = Link::checksum(frame, HDR_SIZE + length, CHECKSUM_SEED_4B);
+      uart.append(frame, HDR_SIZE + length + 1);
+      link.receive();
+      assert((dst == PACKET_DST_WATER ? visitor.water_count : visitor.gas_count)
+             == (length == minimum ? 1u : 0u));
+    }
+  }
+}
+
 static void test_packets() {
+  test_short_status();
   Uart uart;
   Link link(&uart);
   Visitor visitor;
@@ -181,7 +204,7 @@ static void test_packets() {
   uart.append(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
   uart.input[uart.size - 1] ^= 1;
   link.receive();
-  assert(!link.is_other_navilink_installed() && visitor.errors == 1);
+  assert(!link.is_other_navilink_installed() && visitor.errors == 0);
   uart.append(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
   link.receive();
   assert(link.is_other_navilink_installed());
@@ -231,12 +254,84 @@ static void test_failures() {
   }
 }
 
+static void test_recirc_sequence() {
+  Uart uart;
+  Link link(&uart);
+  link.set_navilink_timing(true, true);
+  // Cross the 39 s token boundary during a command. The follow-up must
+  // carry the same token as all three copies of the command.
+  esphome::test_now = 77900;
+  link.send_scheduled_recirculation_off_cmd();
+  for (unsigned i = 0; i < 5; ++i) {
+    uart.append(WATER_FRAME, sizeof WATER_FRAME);
+    esphome::test_now = 77900 + 200 * i;
+    link.receive();
+    esphome::test_now += 90;
+    link.receive();
+    assert(uart.writes == i + 1);
+    if (i == 4) {
+      assert(uart.last_write_size == sizeof NAVILINK_PRESENT);
+      assert(!memcmp(uart.last_write, NAVILINK_PRESENT, sizeof NAVILINK_PRESENT));
+      continue;
+    }
+    assert(uart.last_write_size == 19);
+    assert(uart.last_write[11] == (i < 3 ? 0x10 : 0x00));
+    assert(uart.last_write[12] == 1);
+    assert(uart.last_write[18] == Link::checksum(uart.last_write, 18, CHECKSUM_SEED_62));
+  }
+}
+
+static void test_reply_slots() {
+  Uart uart;
+  Link link(&uart);
+  auto poll = [&](uint32_t t) { esphome::test_now = t; link.receive(); };
+  auto water = [&](uint32_t t) { uart.append(WATER_FRAME, sizeof WATER_FRAME); poll(t); };
+  link.await_primary_model();
+  water(500); poll(600);
+  assert(!uart.writes);
+  link.set_navilink_timing(true, true);
+  water(1000); poll(1074);
+  assert(!uart.writes);
+  poll(1075); poll(1110);
+  assert(uart.writes == 1 && !memcmp(uart.last_write, NAVILINK_PRESENT, sizeof NAVILINK_PRESENT));
+  link.send_scheduled_recirculation_off_cmd();
+  const auto queued = link.queued();
+  water(1200); poll(1316);
+  assert(uart.writes == 1 && link.queued() == queued);
+  uart.append(GAS_FRAME, sizeof GAS_FRAME);
+  poll(1400); poll(1515);
+  assert(uart.writes == 2 && link.queued() == queued - 1 && uart.last_write[11] == 0x10);
+  water(1600);
+  uint8_t noise = 0;
+  uart.append(&noise, 1); poll(1675); poll(1700);
+  uart.append(WATER_FRAME, sizeof WATER_FRAME);
+  uart.input[uart.size - 1] ^= 1;
+  poll(1800); poll(1900);
+  uart.append(CASCADE_WATER_FRAME, sizeof CASCADE_WATER_FRAME); poll(2000); poll(2100);
+  assert(uart.writes == 2);
+  water(UINT32_MAX - 50); poll(30);
+  assert(uart.writes == 3);
+  uart.append(NAVILINK_PRESENT, sizeof NAVILINK_PRESENT); poll(100);
+  water(200); poll(300);
+  assert(uart.writes == 3);
+  Uart fallback;
+  Link periodic(&fallback);
+  periodic.set_navilink_timing(true, false);
+  esphome::test_now = 100;
+  periodic.receive();
+  assert(fallback.writes == 1);
+}
+
 int main(int argc, char **argv) {
   // Bound a regression that leaves receive() looping without making progress.
   alarm(15);
   const char *test = argc > 1 ? argv[1] : "all";
   const bool all = strcmp(test, "all") == 0;
   if (all || strcmp(test, "lengths") == 0) test_lengths();
+  if (all) {
+    test_reply_slots();
+    test_recirc_sequence();
+  }
   if (all || strcmp(test, "packets") == 0) test_packets();
   if (all || strcmp(test, "failures") == 0) test_failures();
   printf("PASS: %s\n", test);
