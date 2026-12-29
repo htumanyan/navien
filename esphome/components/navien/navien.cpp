@@ -17,19 +17,23 @@ class NavienEspUartAdapter : public NavienUartI {
   uint32_t get_current_time() override { return millis(); }
   int available() override { return uart ? uart->available() : 0; }
   uint8_t peek_byte(uint8_t *byte) override {
-    if (!uart) return 0;
+    if (!uart)
+      return 0;
     return uart->peek_byte(byte) ? 1 : 0;
   }
   uint8_t read_byte(uint8_t *byte) override {
-    if (!uart) return 0;
+    if (!uart)
+      return 0;
     return uart->read_byte(byte) ? 1 : 0;
   }
   bool read_array(uint8_t *data, uint8_t len) override {
-    if (!uart) return false;
+    if (!uart)
+      return false;
     return uart->read_array(data, len);
   }
   void write_array(const uint8_t *data, uint8_t len) override {
-    if (!uart) return;
+    if (!uart)
+      return;
     uart->write_array(data, len);
   }
 
@@ -70,7 +74,8 @@ void NavienBase::setup() {
 
 void NavienBase::set_raw_capture(bool enable) {
   raw_capture = enable;
-  if (navien_link) navien_link->set_raw_capture(enable);
+  if (navien_link)
+    navien_link->set_raw_capture(enable);
 }
 
 NavienCommand *NavienBase::command_target() {
@@ -87,51 +92,60 @@ NavienCommand *NavienBase::command_target() {
 
 bool NavienBase::send_turn_on_cmd() {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
+  if (target == nullptr)
+    return false;
   target->set_power(true);
   return true;
 }
 
 bool NavienBase::send_turn_off_cmd() {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
+  if (target == nullptr)
+    return false;
   target->set_power(false);
   return true;
 }
 
 bool NavienBase::send_hot_button_cmd() {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
+  if (target == nullptr)
+    return false;
   target->press_hot_button();
   return true;
 }
 
 bool NavienBase::send_dhw_set_temp_cmd(float temp) {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
-  if (target->set_dhw_temperature(temp)) return true;
+  if (target == nullptr)
+    return false;
+  if (target->set_dhw_temperature(temp))
+    return true;
   ESP_LOGW(TAG, "Invalid DHW setpoint %.1f C", temp);
   return false;
 }
 
 bool NavienBase::send_sh_set_temp_cmd(float temp) {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
-  if (target->set_sh_temperature(temp)) return true;
+  if (target == nullptr)
+    return false;
+  if (target->set_sh_temperature(temp))
+    return true;
   ESP_LOGW(TAG, "Invalid space-heating setpoint %.1f C", temp);
   return false;
 }
 
 bool NavienBase::send_scheduled_recirculation_on_cmd() {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
+  if (target == nullptr)
+    return false;
   target->set_recirculation(true);
   return true;
 }
 
 bool NavienBase::send_scheduled_recirculation_off_cmd() {
   NavienCommand *target = command_target();
-  if (target == nullptr) return false;
+  if (target == nullptr)
+    return false;
   target->set_recirculation(false);
   return true;
 }
@@ -227,22 +241,26 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   float Navien::dhw_set_temp_c() const {
-    if (!has_gas_data() || (!has_space_heating(state.device_type) && !has_water_data())) return NAN;
+    if (!has_gas_data() || (!has_space_heating(state.device_type) && !has_water_data()))
+      return NAN;
     return has_space_heating(this->state.device_type) ? this->state.gas.dhw_set_temp : this->state.water.dhw_set_temp;
   }
 
   float Navien::dhw_outlet_temp_c() const {
-    if (!has_gas_data() || (!has_space_heating(state.device_type) && !has_water_data())) return NAN;
+    if (!has_gas_data() || (!has_space_heating(state.device_type) && !has_water_data()))
+      return NAN;
     return has_space_heating(this->state.device_type) ? this->state.gas.outlet_temp : this->state.water.outlet_temp;
   }
 
   float Navien::dhw_inlet_temp_c() const {
-    if (!has_gas_data() || (!has_space_heating(state.device_type) && !has_water_data())) return NAN;
+    if (!has_gas_data() || (!has_space_heating(state.device_type) && !has_water_data()))
+      return NAN;
     return has_space_heating(this->state.device_type) ? this->state.gas.inlet_temp : this->state.water.inlet_temp;
   }
 
   void Navien::update_water_sensors(){
-    if (!has_water_data()) return;
+    if (!has_water_data())
+      return;
     if (this->water_flow_sensor != nullptr)
       this->water_flow_sensor->publish_state(this->state.water.flow_lpm);
 
@@ -331,7 +349,8 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
   }
 
   void Navien::update_gas_sensors(){
-    if (!has_gas_data()) return;
+    if (!has_gas_data())
+      return;
     if (this->dhw_set_temp_sensor != nullptr)
       this->dhw_set_temp_sensor->publish_state(this->state.gas.dhw_set_temp);
 
@@ -425,7 +444,8 @@ bool NavienBase::send_scheduled_recirculation_off_cmd() {
       this->other_navilink_installed_sensor->publish_state(this->navien_link->is_other_navilink_installed());
 
     // Don't republish old readings as if they were current
-    if (!this->is_connected) return;
+    if (!this->is_connected)
+      return;
 
     update_water_sensors();
     update_gas_sensors();
@@ -605,7 +625,8 @@ void NavienOnOffSwitch::write_state(bool state) {
     ESP_LOGD(TAG, "Turning off Navien");
     accepted = this->parent->send_turn_off_cmd();
   }
-  if (accepted) this->publish_state(state);
+  if (accepted)
+    this->publish_state(state);
 }
 
 void NavienOnOffSwitch::set_parent(Navien * parent) {
@@ -630,7 +651,8 @@ void NavienAllowScheduledRecircSwitch::write_state(bool state) {
     ESP_LOGD(TAG, "Turning off Scheduled Recirculation");
     accepted = this->parent->send_scheduled_recirculation_off_cmd();
   }
-  if (accepted) this->publish_state(state);
+  if (accepted)
+    this->publish_state(state);
 }
 
 void NavienAllowScheduledRecircSwitch::set_parent(Navien * parent) {

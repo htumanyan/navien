@@ -276,7 +276,8 @@ static void test_lengths() {
       link.command().set_power(true);
       uart.header(length);
       const uint8_t body[256]{};
-      if (buffered) uart.append(body, length + 1);
+      if (buffered)
+        uart.append(body, length + 1);
       link.receive();
       if (length <= 121) {
         if (!buffered) {
@@ -288,7 +289,8 @@ static void test_lengths() {
         assert(first.errors == 1 && second.errors == 1);
         assert(!link.receiving() && uart.available() == 0);
         assert(link.pending());
-        if (uart.writes == 1) assert_turn_on(uart);
+        if (uart.writes == 1)
+          assert_turn_on(uart);
       } else {
         assert(!link.receiving() && uart.available() == 0);
         assert(link.pending());
@@ -838,7 +840,8 @@ static bool test_corpus(const char *path) {
     if (!water && !gas) {
       assert(frame[2] == 0x50 && Link::checksum(frame, length - 1, 0x4b) == frame[length - 1]);
       assert(!visitor.water_count && !visitor.gas_count && visitor.errors <= 1);
-      if (visitor.errors) assert(Link::checksum(frame, length - 1, 0x62) != frame[length - 1]);
+      if (visitor.errors)
+        assert(Link::checksum(frame, length - 1, 0x62) != frame[length - 1]);
       rejected += visitor.errors;
       continue;
     }
@@ -873,11 +876,16 @@ static void test_commands() {
     Uart uart;
     Link link(&uart);
     NavienCommand &command = link.command();
-    if (power) command.set_power(power == 10);
-    else if (dhw) assert(command.set_dhw_temperature(46.25f));
-    else if (sh) assert(command.set_sh_temperature(70.5f));
-    else if (recirc == 1) command.press_hot_button();
-    else command.set_recirculation(recirc == 8);
+    if (power)
+      command.set_power(power == 10);
+    else if (dhw)
+      assert(command.set_dhw_temperature(46.25f));
+    else if (sh)
+      assert(command.set_sh_temperature(70.5f));
+    else if (recirc == 1)
+      command.press_hot_button();
+    else
+      command.set_recirculation(recirc == 8);
     const uint8_t expected[] = {0xf7, 5, 15, 80, 16, 12, 79, 0, power, dhw, sh, recirc, 0, 0, 0, 0, 0, 0, check};
     link.send_slot();
     assert(uart.writes == 1 && uart.last_write_size == sizeof(expected));
@@ -907,7 +915,8 @@ int main(int argc, char **argv) {
   alarm(15);
   const char *test = argc > 1 ? argv[1] : "all";
   const bool all = strcmp(test, "all") == 0;
-  if (all || strcmp(test, "lengths") == 0) test_lengths();
+  if (all || strcmp(test, "lengths") == 0)
+    test_lengths();
   if (all || strcmp(test, "packets") == 0) {
     test_bus_framing();
     test_arrival_during_dispatch();
@@ -919,7 +928,8 @@ int main(int argc, char **argv) {
     test_presence_packets();
     test_command_sys_type_is_applied_before_write();
   }
-  if (all || strcmp(test, "failures") == 0) test_failures();
+  if (all || strcmp(test, "failures") == 0)
+    test_failures();
   if (all || strcmp(test, "commands") == 0) {
     test_commands();
     test_command_repeats_until_confirmed();
@@ -934,8 +944,11 @@ int main(int argc, char **argv) {
   }
   const bool strict = strcmp(test, "strict") == 0;
   bool ok = true;
-  if (all || strict || strcmp(test, "history") == 0) ok &= test_history();
-  if (all || strict || strcmp(test, "corpus") == 0) ok &= test_corpus(argv[2]);
-  if (!ok) return 1;
+  if (all || strict || strcmp(test, "history") == 0)
+    ok &= test_history();
+  if (all || strict || strcmp(test, "corpus") == 0)
+    ok &= test_corpus(argv[2]);
+  if (!ok)
+    return 1;
   printf("PASS: %s\n", test);
 }

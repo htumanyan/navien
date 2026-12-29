@@ -212,14 +212,16 @@ void NavienBus::receive() {
 }
 
 void NavienBus::send(uint8_t *data, uint8_t len) {
-  if (len <= HDR_SIZE || len > 64 || !uart) return;
+  if (len <= HDR_SIZE || len > 64 || !uart)
+    return;
 
   data[len - 1] = checksum(data, len - 1, CHECKSUM_SEED_62);
   this->send_raw(data, len);
 }
 
 void NavienBus::send_raw(const uint8_t *data, uint8_t len) {
-  if (len <= HDR_SIZE || len > 64 || !uart) return;
+  if (len <= HDR_SIZE || len > 64 || !uart)
+    return;
 
   this->log_raw_("TX", data, len);
   uart->write_array(data, len);

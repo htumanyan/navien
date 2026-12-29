@@ -75,14 +75,16 @@ struct Replay {
       link.receive();
     }
     const bool master_control = spec.bytes[2] == 0x50 && spec.bytes[4] == 0x10 && spec.seed4b >= 0;
-    if (!master_control) assert(visitor.errors == (kind == Kind::malformed_buffer));
+    if (!master_control)
+      assert(visitor.errors == (kind == Kind::malformed_buffer));
     else {
       assert(spec.seed4b == spec.bytes[spec.size - 1]);
       assert(visitor.errors <= 1);
     }
     assert(visitor.gas_count == (kind == Kind::gas_status));
     assert(uart.writes == 0);
-    if (kind == Kind::navilink_present) detected = true;
+    if (kind == Kind::navilink_present)
+      detected = true;
     assert(link.is_other_navilink_installed() == detected);
     assert(link.receiving() == (partial || kind == Kind::stream));
 
@@ -130,8 +132,10 @@ static bool test_history() {
       if (spec.kind == Kind::control && b[1] == 5 && !b[12] && (b[9] || b[10])) {
         Uart tx;
         Link link(&tx);
-        if (b[9]) assert(link.command().set_dhw_temperature(b[9] / 2.0f));
-        if (b[10]) assert(link.command().set_sh_temperature(b[10] / 2.0f));
+        if (b[9])
+          assert(link.command().set_dhw_temperature(b[9] / 2.0f));
+        if (b[10])
+          assert(link.command().set_sh_temperature(b[10] / 2.0f));
         link.send_slot();
         assert(tx.last_write_size == spec.size);
         assert(memcmp(tx.last_write, b, spec.size) == 0);

@@ -77,7 +77,8 @@ void NavienDevice::on_water(const WATER_DATA &water, uint8_t src) {
 }
 
 void NavienDevice::on_gas(const GAS_DATA &gas, uint8_t src) {
-  if (src != PACKET_SRC_STATUS + this->src) return;
+  if (src != PACKET_SRC_STATUS + this->src)
+    return;
   state.packet_received = true;
 
   this->state.gas.dhw_set_temp = t2c(gas.dhw_set_temp);

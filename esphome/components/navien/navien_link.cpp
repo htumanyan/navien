@@ -111,7 +111,8 @@ void NavienLink::parse_status_packet(){
     if (hdr.src == PACKET_SRC_STATUS)
       this->control_command.on_water(water);
     for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i)
-      if (visitors[i]) visitors[i]->on_water(water, hdr.src);
+      if (visitors[i])
+        visitors[i]->on_water(water, hdr.src);
     break;
   }
   case PACKET_DST_GAS: {
@@ -121,7 +122,8 @@ void NavienLink::parse_status_packet(){
     if (hdr.src == PACKET_SRC_STATUS)
       this->control_command.on_gas(gas);
     for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i)
-      if (visitors[i]) visitors[i]->on_gas(gas, hdr.src);
+      if (visitors[i])
+        visitors[i]->on_gas(gas, hdr.src);
     break;
   }
   }
@@ -135,7 +137,8 @@ void NavienLink::parse_control_packet(){
                                     hdr.src == PACKET_SRC_CONTROL &&
                                     hdr.dst == PACKET_DST_WATER &&
                                     hdr.direction == PACKET_DIR_CONTROL;
-  if (!from_other_controller) return;
+  if (!from_other_controller)
+    return;
 
   const uint8_t body_offset = HDR_SIZE;
   const uint8_t body_len = NAVILINK_PRESENT[offsetof(HEADER, len)];
@@ -167,7 +170,8 @@ void NavienLink::on_packet() {
 void NavienLink::on_error() {
   ESP_LOGD(TAG, "Notifying visitors of communication error");
   for (uint8_t i = 0; i < NAVIEN_CASCADE_MAX; ++i) {
-    if (visitors[i]) visitors[i]->on_error();
+    if (visitors[i])
+      visitors[i]->on_error();
   }
 }
 

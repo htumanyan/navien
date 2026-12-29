@@ -23,7 +23,8 @@ bool NavienCommand::set_sh_temperature(float celsius) {
 
 bool NavienCommand::set_temperature(uint8_t offset, float celsius) {
   // Written so that NAN is rejected too
-  if (!(celsius >= 1.0f && celsius <= 100.0f)) return false;
+  if (!(celsius >= 1.0f && celsius <= 100.0f))
+    return false;
   packet[offset] = static_cast<uint8_t>(celsius * 2 + 0.5f);  // Half-degree units
   attempts = MAX_ATTEMPTS;
   return true;
@@ -62,10 +63,12 @@ void NavienCommand::on_water(const WATER_DATA &water) {
   // A report that arrived before the latest request was sent says nothing about it
   if (hot_button_attempts != MAX_ATTEMPTS && (water.recirculation_enabled & RECIRC_STATUS_FLAG_HOTBUTTON_ON))
     packet[FLAGS] &= ~CMD_HOT_BUTTON;
-  if (attempts == MAX_ATTEMPTS) return;
+  if (attempts == MAX_ATTEMPTS)
+    return;
 
   const bool power = water.system_power & POWER_STATUS_ON_OFF_MASK;
-  if (packet[POWER] == (power ? CMD_POWER_ON : CMD_POWER_OFF)) packet[POWER] = 0;
+  if (packet[POWER] == (power ? CMD_POWER_ON : CMD_POWER_OFF))
+    packet[POWER] = 0;
 
   const bool recirculation = water.recirculation_enabled & RECIRC_STATUS_FLAG_SCHEDULED_ON;
   packet[FLAGS] &= ~(recirculation ? CMD_RECIRC_ON : CMD_RECIRC_OFF);
@@ -79,9 +82,11 @@ void NavienCommand::on_water(const WATER_DATA &water) {
 
 void NavienCommand::on_gas(const GAS_DATA &gas) {
   device_type = gas.device_type;
-  if (attempts == MAX_ATTEMPTS) return;
+  if (attempts == MAX_ATTEMPTS)
+    return;
 
-  if (packet[SH_TEMPERATURE] == gas.sh_set_temp) packet[SH_TEMPERATURE] = 0;
+  if (packet[SH_TEMPERATURE] == gas.sh_set_temp)
+    packet[SH_TEMPERATURE] = 0;
   if (has_space_heating(static_cast<DEVICE_TYPE>(device_type)) && packet[DHW_TEMPERATURE] == gas.dhw_set_temp)
     packet[DHW_TEMPERATURE] = 0;
 }
@@ -101,7 +106,8 @@ bool NavienCommand::send(NavienBusI &bus, uint8_t sys_type) {
   }
 
   const bool active = pending();
-  if (!active && !release_pending) return false;
+  if (!active && !release_pending)
+    return false;
   release_pending = active;
   if (settings_pending())
     attempts--;
