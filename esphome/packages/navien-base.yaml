@@ -130,7 +130,8 @@ sensor:
     device_class: power
     state_class: measurement
     filters:
-      - lambda: return x * 10.0 / 3412.0;
+      # The source already reports BTU/h. See doc/gas-power.md for scale checks.
+      - lambda: return x / 3412.0;
     accuracy_decimals: 1
     disabled_by_default: true
 

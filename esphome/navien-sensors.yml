@@ -111,9 +111,7 @@ sensor:
     gas_current:
       id: gas_current_btu
       name: "${friendly_name} Current Gas Usage${sensor_suffix}"
-      # Navien reports instantaneous gas usage in 10x kcal/hr.
-      # 1 kcal = 3.968 BTU; the 10x factor is confirmed by comparing
-      # against the reported heat capacity percentage.
+      # Convert kcal/h to BTU/h. Keep the legacy BTU label for existing dashboards.
       filters:
         - lambda: return x * 3.9680;
       unit_of_measurement: "BTU"
@@ -176,10 +174,6 @@ sensor:
     accuracy_decimals: 1
     disabled_by_default: true
 
-  # Instantaneous gas usage in kW (power, not energy).
-  # The legacy BTU sensor value is 1/10 of actual BTU/hr (see gas_current
-  # comments above), so we correct by 10x and convert BTU/hr to kW.
-  # 1 kW = 3412 BTU/hr.
   - platform: copy
     source_id: gas_current_btu
     name: "${friendly_name} Current Gas Usage kW${sensor_suffix}"
@@ -187,6 +181,7 @@ sensor:
     device_class: power
     state_class: measurement
     filters:
-      - lambda: return x * 10.0 / 3412.0;
+      # The source already reports BTU/h. See doc/gas-power.md for scale checks.
+      - lambda: return x / 3412.0;
     accuracy_decimals: 1
     disabled_by_default: true
