@@ -1,8 +1,8 @@
-#include <cmath>
+#include <cstdio>
 
-#include "esphome.h"
 #include "esphome/core/log.h"
-#include "navien.h"
+
+#include "navien_link.h"
 
 
 namespace esphome {
@@ -12,13 +12,15 @@ static const char *TAG = "navien.link";
 
 NavienLink *NavienLink::get_instance(NavienUartI *uart) {
   static NavienLink *instance = nullptr;
+  static NavienUartI *instance_uart = nullptr;
   if (instance == nullptr) {
     if (uart == nullptr) {
       ESP_LOGE(TAG, "NavienLink UART adapter required on first get_instance call");
       return nullptr;
     }
     instance = new NavienLink(uart);
-  } else if (uart != nullptr && instance->uart != uart) {
+    instance_uart = uart;
+  } else if (uart != nullptr && instance_uart != uart) {
     ESP_LOGW(TAG, "Ignoring request to replace Navien UART adapter after initialization");
   }
   return instance;
@@ -26,7 +28,7 @@ NavienLink *NavienLink::get_instance(NavienUartI *uart) {
 
 
 bool NavienLink::should_log_(uint32_t &last_ms, bool &logged_once){
-  uint32_t now = this->uart->get_current_time();
+  uint32_t now = this->bus.get_current_time();
   if (logged_once && now - last_ms < LOG_THROTTLE_MS)
     return false;
   last_ms = now;
@@ -61,8 +63,8 @@ void NavienLink::print_buffer(const uint8_t *data, size_t len) {
   ESP_LOGD(TAG, "Buffer: %s", buf);
 }
 
-void NavienLink::parse_status_packet(){
-  const HEADER &hdr = this->recv_buffer.hdr;
+void NavienLink::parse_status_packet(const NAVIEN_PACKET &packet){
+  const HEADER &hdr = packet.hdr;
 
   uint8_t expected_len = 0;
   switch (hdr.dst) {
@@ -76,7 +78,7 @@ void NavienLink::parse_status_packet(){
     if (this->should_log_(this->last_unknown_log_ms, this->unknown_logged)) {
       ESP_LOGD(TAG, "Unhandled status packet SRC:0x%02X DST:0x%02X type 0x%02X len %u:",
                hdr.src, hdr.dst, hdr.sys_type, hdr.len);
-      NavienLink::print_buffer(this->recv_buffer.raw_data, HDR_SIZE + hdr.len + 1);
+      NavienLink::print_buffer(packet.raw_data, HDR_SIZE + hdr.len + 1);
     }
     break;
   }
@@ -87,7 +89,7 @@ void NavienLink::parse_status_packet(){
       logged = true;
       ESP_LOGI(TAG, "Rejecting short status packet SRC:0x%02X DST:0x%02X: %u bytes, expected at least %u:",
                hdr.src, hdr.dst, hdr.len, expected_len);
-      NavienLink::print_buffer(this->recv_buffer.raw_data, HDR_SIZE + hdr.len + 1);
+      NavienLink::print_buffer(packet.raw_data, HDR_SIZE + hdr.len + 1);
     }
     return;
   }
@@ -101,7 +103,7 @@ void NavienLink::parse_status_packet(){
   switch(hdr.dst){
   case PACKET_DST_WATER: {
     WATER_DATA water;
-    std::memcpy(&water, this->recv_buffer.raw_data + HDR_SIZE, sizeof(water));
+    std::memcpy(&water, packet.raw_data + HDR_SIZE, sizeof(water));
     ESP_LOGD(TAG, "SRC:0x%02X B8: 0x%02X, B32: 0x%02X, r_enabled: 0x%02X",
              hdr.src,
              water.unknown_06,
@@ -117,7 +119,7 @@ void NavienLink::parse_status_packet(){
   }
   case PACKET_DST_GAS: {
     GAS_DATA gas;
-    std::memcpy(&gas, this->recv_buffer.raw_data + HDR_SIZE, sizeof(gas));
+    std::memcpy(&gas, packet.raw_data + HDR_SIZE, sizeof(gas));
     ESP_LOGD(TAG, "SRC:0x%02X => Gas", hdr.src);
     if (hdr.src == PACKET_SRC_STATUS)
       this->control_command.on_gas(gas);
@@ -131,8 +133,8 @@ void NavienLink::parse_status_packet(){
 
 
 
-void NavienLink::parse_control_packet(){
-  const HEADER &hdr = this->recv_buffer.hdr;
+void NavienLink::parse_control_packet(const NAVIEN_PACKET &packet){
+  const HEADER &hdr = packet.hdr;
   const bool from_other_controller = hdr.packet_marker == PACKET_MARKER &&
                                     hdr.src == PACKET_SRC_CONTROL &&
                                     hdr.dst == PACKET_DST_WATER &&
@@ -143,7 +145,7 @@ void NavienLink::parse_control_packet(){
   const uint8_t body_offset = HDR_SIZE;
   const uint8_t body_len = NAVILINK_PRESENT[offsetof(HEADER, len)];
   const bool is_present = hdr.len == body_len &&
-      std::memcmp(this->recv_buffer.raw_data + body_offset,
+      std::memcmp(packet.raw_data + body_offset,
                   NAVILINK_PRESENT + body_offset, body_len) == 0;
 
   if (!this->other_navilink_installed && is_present) {
@@ -152,17 +154,17 @@ void NavienLink::parse_control_packet(){
   }
 }
 
-void NavienLink::on_packet() {
-  switch(this->recv_buffer.hdr.direction){
+void NavienLink::on_packet(const NAVIEN_PACKET &packet) {
+  switch(packet.hdr.direction){
   case PACKET_DIR_STATUS:
-    parse_status_packet();
+    this->parse_status_packet(packet);
     break;
   case PACKET_DIR_CONTROL:
-    if (this->recv_buffer.hdr.src != PACKET_SRC_CONTROL) {
-      ESP_LOGD(TAG, "Control packet from SRC:0x%02X - we don't know how to handle it yet", this->recv_buffer.hdr.src);
+    if (packet.hdr.src != PACKET_SRC_CONTROL) {
+      ESP_LOGD(TAG, "Control packet from SRC:0x%02X - we don't know how to handle it yet", packet.hdr.src);
       return;
     }
-    this->parse_control_packet();
+    this->parse_control_packet(packet);
     break;
   }
 }
@@ -175,9 +177,9 @@ void NavienLink::on_error() {
   }
 }
 
-void NavienLink::on_cmd() {
+void NavienLink::on_cmd(NavienBusI &bus) {
   // One packet per slot: a pending command goes first
-  if (this->control_command.send(*this, this->command_sys_type()))
+  if (this->control_command.send(bus, this->command_sys_type()))
     return;
 
   /// Prevents collision with another NaviLink device on the bus.
@@ -188,7 +190,7 @@ void NavienLink::on_cmd() {
 
   /// Since there is no other NaviLink device on the bus,
   /// we should send our presence command to ensure the unit knows we're here.
-  this->presence_command.send(*this, this->command_sys_type());
+  this->presence_command.send(bus, this->command_sys_type());
 }
 
 uint8_t NavienLink::command_sys_type() const {

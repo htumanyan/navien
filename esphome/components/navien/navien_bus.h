@@ -22,34 +22,6 @@ class NavienUartI {
   virtual void write_array(const uint8_t *data, uint8_t len) = 0;
 };
 
-class NavienBusVisitorI {
- public:
-  virtual ~NavienBusVisitorI() = default;
-
-  /**
-   * Called synchronously after a complete packet with a supported direction
-   * and valid checksum has been received. The packet is still available in
-   * the bus receive buffer for the duration of this callback.
-   */
-  virtual void on_packet() = 0;
-
-  /**
-   * Called when packet processing or UART reading fails, including checksum
-   * errors and unsupported packet directions. Oversized headers are rejected
-   * before packet processing and do not invoke this callback.
-   */
-  virtual void on_error() = 0;
-
-  /**
-   * Called when a valid packet has been received and the bus is quiet for the
-   * transmit interval. The visitor selects its next packet and sends it using
-  * NavienBusI::send() or NavienBusI::send_raw(), depending on whether its
-  * checksum is already valid. It may send nothing when another NaviLink is
-  * present.
-   */
-  virtual void on_cmd() = 0;
-};
-
 class NavienBusI {
  public:
   virtual ~NavienBusI() = default;
@@ -64,9 +36,45 @@ class NavienBusI {
   virtual void send_raw(const uint8_t *buffer, uint8_t len) = 0;
 };
 
+class NavienBusVisitorI {
+ public:
+  virtual ~NavienBusVisitorI() = default;
+
+  /**
+   * Called synchronously after a complete packet with a supported direction
+   * and valid checksum has been received. The packet is only valid for the
+   * duration of this callback.
+   */
+  virtual void on_packet(const NAVIEN_PACKET &packet) = 0;
+
+  /**
+   * Called when packet processing or UART reading fails, including checksum
+   * errors and unsupported packet directions. Oversized headers are rejected
+   * before packet processing and do not invoke this callback.
+   */
+  virtual void on_error() = 0;
+
+  /**
+   * Called when a valid packet has been received and the bus is quiet for the
+   * transmit interval. The visitor selects its next packet and sends it on the
+   * given bus using NavienBusI::send() or NavienBusI::send_raw(), depending on
+   * whether its checksum is already valid. It may send nothing when another
+   * NaviLink is present.
+   */
+  virtual void on_cmd(NavienBusI &bus) = 0;
+};
+
 class NavienBus : public NavienBusI {
  public:
+  NavienBus(NavienUartI *uart, NavienBusVisitorI *visitor) : uart(uart), visitor(visitor) {}
+
   void receive();
+
+  void send(uint8_t *buffer, uint8_t len) override;
+  void send_raw(const uint8_t *buffer, uint8_t len) override;
+
+  /** Milliseconds, as told by the UART. Keeps the platform's clock out of the layers above. */
+  uint32_t get_current_time() const { return this->uart->get_current_time(); }
 
   /**
    * Raw capture: every frame received or sent, and any bytes found between
@@ -78,7 +86,6 @@ class NavienBus : public NavienBusI {
   bool is_raw_capture() const { return this->raw_capture; }
 
  protected:
-  NavienBus(NavienUartI *uart, NavienBusVisitorI *visitor) : uart(uart), visitor(visitor) {}
   enum class ReceiveState : uint8_t { SEEKING_MARKER, RECEIVING_PACKET };
   bool seek_to_marker();
   bool read_bytes_with_timeout(uint8_t expected);
@@ -107,10 +114,6 @@ class NavienBus : public NavienBusI {
   uint32_t last_rx_ms = 0;
   bool raw_capture = false;
   bool reply_pending = false;
-
- public:
-  void send(uint8_t *buffer, uint8_t len) override;
-  void send_raw(const uint8_t *buffer, uint8_t len) override;
 };
 
 }  // namespace navien

@@ -14,9 +14,10 @@ hang before the tests start. To try both with another compiler, use
 `CXX=/path/to/clang++ SANITIZERS=address,undefined ./tests/run.sh`.
 The runner reports a warning when it uses only UndefinedBehaviorSanitizer.
 
-The shell runner creates temporary ESPHome header
-stubs, replaces only the broad `navien.h` include with `navien_link.h`, and
-compiles the production parser unchanged otherwise. No ESPHome installation
+The shell runner creates a temporary stub of the ESPHome logging header and
+compiles the production protocol layers (`NavienBus`, `NavienLink`,
+`NavienCommand` and `NavienDevice`) unchanged. They must not use anything else
+from the platform: time and UART access go through `NavienUartI`. No ESPHome installation
 or heater is required. All UART writes go to a fixed-size mock buffer.
 An external 15-second timeout also catches hangs before the test executable
 reaches `main`, including sanitizer startup failures.

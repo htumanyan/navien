@@ -4,16 +4,6 @@
 #include <cinttypes>
 #include <cstring>
 
-#include "esphome/core/helpers.h"
-
-
-#include "esphome/core/component.h"
-#include "esphome/components/sensor/sensor.h"
-#ifdef USE_SWITCH
-#include "esphome/components/switch/switch.h"
-#endif
-#include "esphome/components/uart/uart.h"
-
 #include "navien_bus.h"
 #include "navien_cmd.h"
 #include "navien_link_visitor.h"
@@ -23,17 +13,23 @@ namespace navien {
 
 
 /**
- * Encapsulates the knowledge of Navien protocol, relies on generalized Uart representation
- * for connectivity and calls the methods of NavienLinkVisitor callback when receives respective packets.
+ * Encapsulates the knowledge of Navien protocol, relies on the bus for connectivity
+ * and calls the methods of NavienLinkVisitor callback when receives respective packets.
  */
-class NavienLink : public NavienBus, public NavienBusVisitorI {
+class NavienLink : private NavienBusVisitorI {
 public:
   static NavienLink* get_instance(NavienUartI* uart = nullptr);
 public:
   static const uint8_t NAVIEN_CASCADE_MAX = 16;
-  NavienLink(NavienUartI* u) : NavienBus(u, this) {
+  NavienLink(NavienUartI* uart) : bus(uart, this) {
     memset(visitors, 0, sizeof(visitors));
   }
+
+  /** Read what has arrived, notify the visitors, and send when it is our turn. */
+  void receive() { this->bus.receive(); }
+
+  /** See NavienBus::set_raw_capture(). */
+  void set_raw_capture(bool enable) { this->bus.set_raw_capture(enable); }
 
   /**
    * Register a visitor to receive callbacks when packets are received.
@@ -94,18 +90,20 @@ public:
 protected:
   // Called when we observe a control packet from another
   // control device (not us).
-  void parse_control_packet();
+  void parse_control_packet(const NAVIEN_PACKET &packet);
 
   // Called when we receive a status packet from Navien device
-  void parse_status_packet();
+  void parse_status_packet(const NAVIEN_PACKET &packet);
 
 protected:
   // Dispatches a validated packet according to its direction.
-  void on_packet() override;
+  void on_packet(const NAVIEN_PACKET &packet) override;
   void on_error() override;
-  void on_cmd() override;
+  void on_cmd(NavienBusI &bus) override;
 
 protected:
+  NavienBus bus;
+
   // Callback to be called when various packet types
   // are received
   // Visitor array for callbacks

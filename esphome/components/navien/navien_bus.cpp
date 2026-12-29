@@ -78,7 +78,7 @@ void NavienBus::process_packet() {
 
   if (this->visitor != nullptr) {
     this->reply_pending = true;
-    this->visitor->on_packet();
+    this->visitor->on_packet(this->recv_buffer);
   }
 }
 
@@ -90,7 +90,7 @@ void NavienBus::handle_idle() {
   if (idle_ms >= TX_QUIET_MS) {
     reply_pending = false;
     if (visitor != nullptr)
-      visitor->on_cmd();
+      visitor->on_cmd(*this);
   }
 }
 

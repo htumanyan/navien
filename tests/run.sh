@@ -47,22 +47,8 @@ trap 'rm -rf -- "$build_dir"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir -p "$build_dir/esphome/core" "$build_dir/esphome/components/sensor" \
-  "$build_dir/esphome/components/uart"
-for header in esphome.h esphome/core/component.h \
-  esphome/components/sensor/sensor.h esphome/components/uart/uart.h; do
-  printf '#pragma once\n' > "$build_dir/$header"
-done
-cat > "$build_dir/esphome/core/helpers.h" <<'EOF'
-#pragma once
-#include <algorithm>
-#include <cstring>
-#include <cstdio>
-#include <cstdint>
-#include <sys/types.h>
-extern uint32_t navien_test_millis;
-inline uint32_t millis() { return navien_test_millis; }
-EOF
+# Logging is the only part of ESPHome that the protocol layers may use.
+mkdir -p "$build_dir/esphome/core"
 cat > "$build_dir/esphome/core/log.h" <<'EOF'
 #pragma once
 #define ESP_LOGE(...) ((void)0)
@@ -71,14 +57,6 @@ cat > "$build_dir/esphome/core/log.h" <<'EOF'
 #define ESP_LOGV(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
 EOF
-
-# Isolate the parser from ESPHome entities; keep the production method bodies intact.
-if [ "$(grep -c '^#include "navien.h"$' "$source_dir/navien_link.cpp")" != 1 ]; then
-  echo 'Expected exactly one navien.h include in navien_link.cpp' >&2
-  exit 1
-fi
-sed 's/^#include "navien.h"$/#include "navien_link.h"/' \
-  "$source_dir/navien_link.cpp" > "$build_dir/navien_link.cpp"
 
 # Some Apple Command Line Tools installations omit the SDK libc++ search path.
 if [ "$(uname -s)" = Darwin ] && ! printf '#include <cassert>\n' | "${CXX:-c++}" -x c++ -E - >/dev/null 2>&1; then
@@ -90,7 +68,7 @@ python3 "$test_dir/history.py" > "$build_dir/history_data.h"
 "${CXX:-c++}" -std=c++17 -g \
   "-fsanitize=$SANITIZERS" -fno-sanitize-recover=all -fno-omit-frame-pointer \
   -I"$build_dir" -I"$source_dir" \
-  "$build_dir/navien_link.cpp" "$source_dir/navien_bus.cpp" \
+  "$source_dir/navien_link.cpp" "$source_dir/navien_bus.cpp" \
   "$source_dir/navien_device.cpp" "$source_dir/navien_cmd.cpp" \
   "$test_dir/regression.cpp" -o "$build_dir/regression"
 perl -e '

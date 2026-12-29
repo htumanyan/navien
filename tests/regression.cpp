@@ -87,24 +87,23 @@ struct StateObserver : NavienDevice {
   const NAVIEN_STATE &get_state() const { return state; }
 };
 
-struct Link : NavienLink {
-  using NavienLink::NavienLink;
+// Gives the tests access to the protected parts of any bus.
+struct BusProbe : NavienBus {
   using NavienBus::checksum;
-  unsigned checksummed_sends = 0;
-  unsigned raw_sends = 0;
+  static bool receiving(const NavienBus &bus) {
+    return bus.*(&BusProbe::recv_state) == ReceiveState::RECEIVING_PACKET;
+  }
+};
+
+struct Link : NavienLink {
+  explicit Link(Uart *uart) : NavienLink(uart), uart(uart) {}
+  Uart *uart;
+  static uint8_t checksum(const uint8_t *buffer, uint8_t len, uint16_t seed) {
+    return BusProbe::checksum(buffer, len, seed);
+  }
   bool pending() const { return control_command.pending(); }
-  bool receiving() const { return recv_state == ReceiveState::RECEIVING_PACKET; }
-  void send(uint8_t *buffer, uint8_t len) override {
-    ++checksummed_sends;
-    NavienBus::send(buffer, len);
-  }
-  void send_raw(const uint8_t *buffer, uint8_t len) override {
-    ++raw_sends;
-    NavienBus::send_raw(buffer, len);
-  }
-  void send_slot() {
-    on_cmd();
-  }
+  bool receiving() const { return BusProbe::receiving(bus); }
+  void send_slot() { on_cmd(bus); }
   // Deliver one complete frame without giving the link a transmit slot
   template<typename T> void report(uint8_t src, uint8_t dst, const T &data);
 };
@@ -115,11 +114,10 @@ template<typename T> void Link::report(uint8_t src, uint8_t dst, const T &data) 
   memcpy(frame + HDR_SIZE, &data, sizeof(T));
   frame[sizeof(frame) - 1] =
       checksum(frame, sizeof(frame) - 1, src == PACKET_SRC_STATUS ? CHECKSUM_SEED_4B : CHECKSUM_SEED_62);
-  Uart *input = static_cast<Uart *>(uart);
-  input->size = input->offset = 0;
-  input->append(frame, sizeof(frame));
+  uart->size = uart->offset = 0;
+  uart->append(frame, sizeof(frame));
   receive();
-  assert(input->available() == 0);
+  assert(uart->available() == 0);
 }
 
 struct Bus : NavienBus, NavienBusVisitorI {
@@ -131,14 +129,17 @@ struct Bus : NavienBus, NavienBusVisitorI {
   uint8_t last_frame[128]{};
   size_t last_frame_size = 0;
   bool receiving() const { return recv_state == ReceiveState::RECEIVING_PACKET; }
-  void on_packet() override {
-    last_frame_size = HDR_SIZE + recv_buffer.hdr.len + 1;
-    memcpy(last_frame, recv_buffer.raw_data, last_frame_size);
+  void on_packet(const NAVIEN_PACKET &packet) override {
+    last_frame_size = HDR_SIZE + packet.hdr.len + 1;
+    memcpy(last_frame, packet.raw_data, last_frame_size);
     ++frames;
   }
   void on_error() override { ++errors; }
   unsigned commands = 0;
-  void on_cmd() override { ++commands; }
+  void on_cmd(NavienBusI &bus) override {
+    assert(&bus == this);
+    ++commands;
+  }
   size_t incomplete_size = 0;
   void log_raw_(const char *what, const uint8_t *data, size_t len) override {
     if (strcmp(what, "RX (incomplete)") == 0) {
@@ -179,8 +180,8 @@ static void test_arrival_during_dispatch() {
   struct InjectingBus : Bus {
     using Bus::Bus;
     size_t next_size = 0;
-    void on_packet() override {
-      Bus::on_packet();
+    void on_packet(const NAVIEN_PACKET &packet) override {
+      Bus::on_packet(packet);
       if (frames == 1)
         static_cast<Uart *>(uart)->append(GAS_FRAME, next_size);
     }
@@ -399,17 +400,17 @@ static void test_quiet_bus() {
   Link link(&uart);
   link.command().set_power(true);
   uart.append(WATER_FRAME, sizeof(WATER_FRAME));
-  link.NavienLink::receive();
+  link.receive();
   assert(uart.writes == 0 && link.pending());
   navien_test_millis += 19;
   const uint8_t noise = 0x01;
   uart.append(&noise, 1);
-  link.NavienLink::receive();
+  link.receive();
   navien_test_millis += 19;
-  link.NavienLink::receive();
+  link.receive();
   assert(uart.writes == 0 && link.pending());
   navien_test_millis += 1;
-  link.NavienLink::receive();
+  link.receive();
   assert(uart.writes == 1 && link.pending());
   assert_turn_on(uart);
 }
@@ -492,18 +493,19 @@ static void test_packet_only_on_write() {
   link.command().set_power(true);
 
   for (unsigned index = 0; index < 20; ++index)
-    link.NavienLink::receive();
+    link.receive();
   assert(uart.writes == 0);
 
   // Neither a partial nor a complete frame gives a slot until the bus is quiet
   uart.append(WATER_FRAME, 8);
-  link.NavienLink::receive();
+  link.receive();
   assert(uart.writes == 0);
   uart.append(WATER_FRAME + 8, sizeof(WATER_FRAME) - 8);
-  link.NavienLink::receive();
+  link.receive();
   assert(uart.writes == 0);
   link.send_slot();
-  assert(uart.writes == 1 && link.checksummed_sends == 1);
+  assert(uart.writes == 1);
+  assert_turn_on(uart);
 }
 
 static void test_presence_packets() {
@@ -519,8 +521,6 @@ static void test_presence_packets() {
     expected[9] = Link::checksum(expected, 9, CHECKSUM_SEED_62);
     assert(uart.writes == 1 && uart.last_write_size == sizeof(expected));
     assert(memcmp(uart.last_write, expected, sizeof(expected)) == 0);
-    assert(link.raw_sends == 1);
-    assert(link.checksummed_sends == 0);
   }
 }
 
@@ -532,7 +532,6 @@ static void test_command_sys_type_is_applied_before_write() {
   link.send_slot();
 
   assert(uart.writes == 1);
-  assert(link.checksummed_sends == 1);
   assert(uart.last_write[offsetof(HEADER, sys_type)] == SYS_TYPE_NHB_H);
   assert(uart.last_write[uart.last_write_size - 1] ==
          Link::checksum(uart.last_write, uart.last_write_size - 1, CHECKSUM_SEED_62));
