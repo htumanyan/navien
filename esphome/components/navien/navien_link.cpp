@@ -190,7 +190,18 @@ void NavienLink::on_cmd(NavienBusI &bus) {
 
   /// Since there is no other NaviLink device on the bus,
   /// we should send our presence command to ensure the unit knows we're here.
-  this->presence_command.send(bus, this->command_sys_type());
+  this->send_presence(bus);
+}
+
+void NavienLink::send_presence(NavienBusI &bus) {
+  if (this->command_sys_type() == SYS_TYPE_NHB_H) {
+    // NHB-H uses system type 0x04, so its precomputed presence frame has a different checksum.
+    // https://github.com/htumanyan/navien/pull/91
+    bus.send_raw(NAVILINK_PRESENT_NHB_H, sizeof(NAVILINK_PRESENT_NHB_H));
+  } else {
+    // Use the standard NaviLink presence frame (0x05) for all other system types.
+    bus.send_raw(NAVILINK_PRESENT, sizeof(NAVILINK_PRESENT));
+  }
 }
 
 uint8_t NavienLink::command_sys_type() const {

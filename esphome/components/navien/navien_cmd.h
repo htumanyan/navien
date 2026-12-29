@@ -70,12 +70,5 @@ class NavienCommand {
   uint8_t device_type = 0;  // DEVICE_TYPE, from the gas report
 };
 
-/** Tells the unit that a NaviLink is connected. Sent when no command is pending. */
-class NavienCmdPresence {
- public:
-  /** Send the precomputed NHB-H presence frame for 0x04 and the NPE frame otherwise. */
-  void send(NavienBusI &bus, uint8_t sys_type);
-};
-
 }  // namespace navien
 }  // namespace esphome

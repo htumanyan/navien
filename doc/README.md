@@ -15,5 +15,8 @@ Navien supports several types of remote control devices. The older generation, s
  <!-- ### [2-Wire Connection](/doc/2-wire.md)-->
  
 
+## Code
+### [Component Architecture](architecture.md)
+
 ## Hardware/Firmware Exploration
 ## [Navien Wifi Link Lite](navien_wifi_debug.md)

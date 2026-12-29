@@ -15,6 +15,8 @@ namespace navien {
 /**
  * Encapsulates the knowledge of Navien protocol, relies on the bus for connectivity
  * and calls the methods of NavienLinkVisitor callback when receives respective packets.
+ *
+ * See doc/architecture.md for a class diagram and how the layers work together.
  */
 class NavienLink : private NavienBusVisitorI {
 public:
@@ -101,6 +103,9 @@ protected:
   void on_error() override;
   void on_cmd(NavienBusI &bus) override;
 
+  // Tells the unit that a NaviLink is connected. Sent when no command is pending.
+  void send_presence(NavienBusI &bus);
+
 protected:
   NavienBus bus;
 
@@ -112,9 +117,8 @@ protected:
   // Flag indicating if we've seen control packets that we didn't send, which means an actual NaviLink is also present
   bool other_navilink_installed = false;
 
-  // What we want the primary unit to change, and what we send when that is nothing
+  // What we want the primary unit to change
   NavienCommand control_command;
-  NavienCmdPresence presence_command;
 
   // System type byte reported by the unit, and an optional user override for
   // the one we send (0 = automatic).
